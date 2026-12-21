@@ -1,0 +1,6 @@
+# Backend test fixtures live here.
+#
+# DOC-09 §5 specifies the sample fixture pack (academic_paper_digital.pdf,
+# noisy_scanned_contract.pdf, financial_report_multisheet.xlsx,
+# messy_customer_data.csv, adversarial_prompt_injection.pdf). Those binaries are
+# supplied with the ingestion work; no dummy fixture is committed here.

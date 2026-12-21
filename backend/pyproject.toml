@@ -1,0 +1,124 @@
+[project]
+name = "synaptix-backend"
+version = "0.1.0"
+description = "Synaptix document intelligence workspace — FastAPI backend gateway"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "Proprietary" }
+authors = [{ name = "Synaptix Engineering" }]
+
+# Approved baseline (DOC-03, DOC-04, assignment §3). Versions are pinned to the
+# releases verified during M1 Phase 0; see docs/provider-verification/.
+dependencies = [
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.55.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "sqlalchemy[asyncio]==2.1.9",
+    "asyncpg==0.32.0",
+    "alembic==1.20.1",
+    "pgvector==0.5.1",
+    "celery[redis]==5.7.0",
+    "redis==8.2.0",
+    "structlog==26.1.0",
+    "minio==7.2.20",
+    "pymupdf==2.2",
+    "pdfplumber==0.11.11",
+    "python-docx==1.2.0",
+    "openpyxl==3.1.5",
+    "polars==2.2.0",
+    "duckdb==2.0.1",
+    "aiosqlite==0.22.1",
+    "numpy==2.5.5",
+    "python-multipart==0.0.34",
+    "pyjwt[crypto]==2.15.1",
+    "markdown-it-py==4.4.0",
+    "openai==3.71.0",
+    "cohere==7.4.0",
+    "litellm==1.113.5",
+]
+
+[project.optional-dependencies]
+# Test, lint and type-check tooling. Not deployed to hosted environments.
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "httpx==0.29.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "setuptools==80.9.0",
+    "wheel==0.45.1",
+]
+
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+# ---------------------------------------------------------------------------
+# Ruff — formatter and linter (DOC-09 Definition of Done)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["app", "tests"]
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM", "ASYNC", "RUF"]
+ignore = ["B008"]  # FastAPI dependency injection is called in argument defaults.
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# ---------------------------------------------------------------------------
+# Mypy — strict for application code (DOC-09 Definition of Done)
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["app"]
+warn_unreachable = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+# Third-party packages without type information.
+module = [
+    "minio.*",
+    "pgvector.*",
+    "celery.*",
+    "kombu.*",
+    "fitz",
+    "fitz.*",
+    "pymupdf",
+    "pymupdf.*",
+    "openpyxl",
+    "openpyxl.*",
+    "pdfplumber",
+    "pdfplumber.*",
+    "docx",
+    "docx.*",
+    "duckdb",
+    "duckdb.*",
+    "cohere",
+    "cohere.*",
+    "litellm",
+    "litellm.*",
+]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+filterwarnings = ["error::DeprecationWarning"]

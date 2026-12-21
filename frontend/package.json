@@ -1,0 +1,35 @@
+{
+  "name": "synaptix-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Synaptix document intelligence workspace — web client (Next.js 15 / React 19)",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "echarts": "^6.1.0",
+    "lucide-react": "^1.93.0",
+    "next": "15.5.29",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "3.3.1",
+    "@types/node": "22.18.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "autoprefixer": "10.4.21",
+    "eslint": "9.39.5",
+    "eslint-config-next": "15.5.29",
+    "postcss": "8.5.25",
+    "tailwindcss": "3.4.19",
+    "typescript": "5.9.3"
+  }
+}

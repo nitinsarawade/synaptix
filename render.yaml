@@ -1,0 +1,85 @@
+# Render Blueprint for the Synaptix backend gateway.
+#
+# Free-tier exhibition layout: one free web service, one free Render Postgres
+# database (pgvector is enabled by migration 0001), and one free Render Key
+# Value instance. Free services sleep after 15 idle minutes and free Postgres
+# expires 30 days after creation. The Celery worker is omitted on free tier
+# because workers require a paid instance; document ingestion runs in-process.
+#
+# Set the secret values marked `sync: false` in the Render dashboard after the
+# Blueprint is created. Never commit real credentials to this file.
+#
+# S3 storage must point to a persistent private S3-compatible bucket
+# (for example Cloudflare R2 or AWS S3). Local filesystem storage is blocked
+# in production by the backend startup checks.
+
+services:
+  - type: web
+    name: synaptix-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.lock && pip install --no-deps .
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/live
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.1"
+      - key: APP_ENV
+        value: production
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: ENABLE_LOCAL_STORAGE_FALLBACK
+        value: "false"
+      - key: MAX_UPLOAD_BYTES
+        value: "52428800"
+      - key: LOG_REDACTION_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: synaptix-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: synaptix-redis
+          property: connectionString
+      - key: LOCAL_AUTH_SECRET
+        generateValue: true
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_USE_SSL
+        value: "true"
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: AUTH0_DOMAIN
+        sync: false
+      - key: AUTH0_AUDIENCE
+        sync: false
+      - key: AUTH0_ISSUER
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: COHERE_API_KEY
+        sync: false
+
+  - type: keyvalue
+    name: synaptix-redis
+    plan: free
+    ipAllowList: []
+
+databases:
+  - name: synaptix-db
+    plan: free
+    databaseName: synaptix
+    user: synaptix

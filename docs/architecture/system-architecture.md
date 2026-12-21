@@ -1,0 +1,26 @@
+# Synaptix System Architecture
+
+## 1. High-Level Boundaries
+
+Synaptix separates web presentation, API gateway orchestration, asynchronous processing, and storage/analytics behind strict service contracts:
+
+- **Frontend (`frontend/`)**: Next.js 15 App Router + React 19 + TypeScript using Tailwind CSS semantic tokens. Appearance supports four themes — **Royal Silver** (default), **Midnight Azure**, **Forest Sage**, **Warm Sandstone** — each with Light and Dark palettes plus Follow System; active theme is stored as `data-theme` and `light`/`dark` classes on `<html>` and read by ECharts palettes. See [Themes](../design/themes.md).
+- **API Gateway (`backend/app/api/v1/`)**: FastAPI + Pydantic v2 exposing workspace-authorized endpoints (`/auth`, `/workspaces`, `/documents`, `/conversations`, `/insights`, `/datasets`, `/analytics`, `/compare`, `/workflows`, `/exports`, `/billing`, `/policies`, `/policy-collections`, and `/workspaces/{ws}/members` / groups / shares).
+- **Document & RAG Pipeline (`backend/app/parsers/`, `backend/app/rag/`)**: PyMuPDF / pdfplumber / python-docx / openpyxl extraction, sentence-boundary chunking, configurable embeddings, hybrid dense+lexical retrieval, Cohere reranking with dense/local fallback, LiteLLM model routing (`gemini-3.8-flash` primary, `gpt-5.4-mini` fallback), and deterministic passage-extraction fallback when provider keys are not configured or calls fail.
+- **Assistant Answer Modes (`backend/app/api/v1/chat.py`)**: `SendMessageRequest.mode` is `auto` (default, accessible workspace documents), `business` (only source documents of readable, published, currently effective policies), `research` (currently treated like auto for scope; dedicated writing/preferences are planned), or `general` (no company documents). Telemetry includes `answer_mode`.
+- **Business Policy Centre (`backend/app/models/policy.py`, `backend/app/services/policy_service.py`, `backend/app/api/v1/policies.py`)**: Policy collections, policies and immutable version snapshots with lifecycle `draft → under_review → approved → published → superseded / withdrawn`; designated owner/approver; effective and expiry date window; audit events (`policy.*`). Policy readability is derived from the source document's access-control predicate; Business-mode scope is the intersection of readable documents with published, effective policy documents. See [Business Policy Centre](../product/policies.md).
+- **Deterministic Analytics (`backend/app/analytics/`)**: Validates `AnalyticsQuerySpec` against the target `Dataset.schema_json` allowlist and runs parameterized read-only SQL over Parquet via DuckDB + Polars. Arbitrary LLM-generated Python or raw SQL execution is prohibited (OD-08).
+- **Persistence & Storage**: PostgreSQL 16 + `pgvector` via Alembic migrations `0001_initial_schema.py`, `0002_billing_and_security.py`, `0003_document_access_control.py`, `0004_policy_management.py` and `0005_multi_role_collaboration.py`, with universal tenant RLS policies; Redis + Celery workers for async tasks; MinIO/S3 private object storage (local SQLite and disk fallbacks allowed only for local/test environments).
+- **Document Access Control (`backend/app/services/access_service.py`, `backend/app/api/v1/access.py`)**: Private-by-default ownership (`documents.owner_user_id`), explicit revocable shares (`document_shares` to users or `workspace_groups`), owner-controlled workspace publication (`documents.visibility`), and a single SQL readability predicate applied before listing, retrieval, citations, downloads, analytics, exports, policies and dashboard counts. See [Access Control & Privacy Model](../security/access-control.md).
+
+## 2. Business Policy & Theme Integration Points
+
+- **Frontend routes**: `/w/[workspaceId]/policies` (Policy Centre), `/w/[workspaceId]/assistant` (answer-mode selector and `mode` payload), `/w/[workspaceId]/settings` (theme previews, Light/Dark/System, restore defaults).
+- **Policy tables**: `policy_collections` (`workspace_id`, unique name per workspace), `business_policies` (`workspace_id`, source `document_id`, `collection_id`, `owner_user_id`, `approver_user_id`, status, effective/expiry dates, current version fields), `policy_versions` (immutable snapshots with version label, document/version reference, change summary, dates, approval/publish metadata, status).
+- **Data access rules**: Policy list/detail/version/compare queries only return policies whose source document is readable by the caller; compare re-checks both source documents. Approve/return allowed for designated approver or workspace admin; edit for owner/creator/admin; publish only from `approved`; adding a version returns the policy to `draft`, so Business mode excludes it until re-published.
+
+## 3. Unresolved Deferred Decisions (Isolated)
+
+- **C5 (Knowledge Graph Schema)**: `/graph` remains an explicit placeholder until the owner finalizes graph schema decisions.
+- **C6 (Processing Job Status Vocabulary)**: Conservative status constants live in `backend/app/core/job_status.py` without prematurely locking PostgreSQL `CHECK` constraints.
+- **Live PostgreSQL RLS**: Migrations through `0005` generate clean PostgreSQL DDL offline; runtime RLS has not yet been tested on a live PostgreSQL instance.

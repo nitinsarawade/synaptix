@@ -1,0 +1,804 @@
+Synaptix — System Architecture & Technology Stack
+
+# 1. Document Metadata & Change Log
+
+## System Specification Meta-Information
+
+This engineering document specifies the system architecture, component boundaries, asynchronous execution models, technology evaluation, and deployment topology for the Synaptix Enterprise Intelligence Platform. It maintains strict traceability to the Master Decision Register (DR-01 to DR-12) and Functional Requirements Specification (FR-01 to FR-14).
+
+h>
+
+| Attribute | Value |
+| --- | --- |
+| **Document ID** | DOC-03 |
+| **Document Title** | Synaptix — System Architecture & Technology Stack |
+| **Version** | 1.0 |
+| **Date** | 2026-12-02 |
+| **Status** | Draft |
+| **Owner** | Lead Systems Architect |
+| **Target System** | Synaptix Core Engine v1.0 |
+
+## Change Log
+
+h>
+
+| Revision | Date | Author / Role | Description of Changes |
+| --- | --- | --- | --- |
+| **v0.1** | 2026-11-15 | Lead Systems Architect | Initial structural draft, high-level topology, dynamic queue configurations. |
+| **v0.8** | 2026-11-25 | Principal Infrastructure Engineer | Added complete sequence diagrams for Async Ingestion, RAG, Analytics, and Workflows. |
+| **v1.0** | 2026-12-02 | Lead Systems Architect | Finalized technology evaluations, decision register alignment, and failure mode matrix. |
+
+# 2. Table of Contents
+
+1.  Document Metadata & Change Log
+2.  Table of Contents
+3.  High-Level Architecture & Component Responsibilities
+4.  Request Flows & Asynchronous Job Flows
+5.  RAG Architecture & Retrieval Sequence
+6.  Analytics & Safe Chart-Generation Sequence
+7.  Cross-Document Reasoning & Knowledge Graph Architecture
+8.  Workflow Orchestration Architecture
+9.  Technology Stack Evaluation & Selection
+10.  Deployment Topology, Environments & Scaling Path
+11.  Architecture Decisions, Failure Modes & Open Decisions
+
+# 3. High-Level Architecture & Component Responsibilities
+
+## Top-Level Architecture Topology
+
+The Synaptix system employs an asynchronous, decoupled tiering model. The presentation layer (Next.js 15) connects via an API Gateway (FastAPI) to either immediate synchronous query handlers or an asynchronous background execution engine managed by Redis 7 and Celery workers. Data durability, vector search, full-text search, and relational intelligence are unified inside a single PostgreSQL 16 database instance (leveraging pgvector and tsvector), supplemented by Object Storage (S3/MinIO) for immutable file artifacts.
+
+flowchart TB
+
+subgraph Presentation_Layer["Presentation Layer"]
+
+UI["Client Browser\n(Next.js 15 App Router / React 19)"]
+
+end
+
+subgraph Edge_API_Gateway["Edge & API Gateway Layer"]
+
+GW["FastAPI Gateway / Middleware\n(Auth Check, Rate Limit, Router, OpenAPI)"]
+
+end
+
+subgraph Sync_Service_Tier["Synchronous Service Tier"]
+
+AuthSvc["Auth Service\n(JWT / RBAC / Tenant Isolator)"]
+
+WorkSvc["Workspace Service\n(CRUD, ACL, Provenance Meta)"]
+
+RAGQuery["RAG Retrieval Service\n(Query Rewriter, Hybrid Search, LiteLLM)"]
+
+AnalyticsQuery["Analytics Query Service\n(Schema Validator, DuckDB Execution)"]
+
+end
+
+subgraph Async_Broker_Worker_Tier["Asynchronous Queue & Execution Tier"]
+
+Broker["Redis 7 Broker\n(Task Queues & Pub/Sub Signals)"]
+
+subgraph Celery_Worker_Pool["Celery Worker Pool"]
+
+W_Ingest["Worker: Ingestion & OCR\n(PyMuPDF / Tesseract / pdfplumber)"]
+
+W_Embed["Worker: Chunk & Embed\n(Semantic Splitter / Embedding Engine)"]
+
+W_Graph["Worker: Graph Extractor\n(Entity/Relation Claim Miner)"]
+
+W_Workflow["Worker: Workflow Runner\n(State Machine DAG Executor)"]
+
+end
+
+end
+
+subgraph Persistence_Data_Layer["Persistence & Storage Layer"]
+
+PG[("PostgreSQL 16 Engine\n- Relational Metadata\n- pgvector (HNSW Index)\n- tsvector (BM25 Lexical Search)\n- graph_nodes & graph_edges")]
+
+S3[("Object Storage\n(AWS S3 / MinIO)\n- Raw PDFs, Images, Extracted Artifacts")]
+
+end
+
+subgraph Integration_Observability_Tier["External Integrations & Observability"]
+
+LiteLLM["LiteLLM Unified Proxy\n(OpenAI / Anthropic / Local vLLM Engine)"]
+
+ObsEngine["Observability Suite\n(structlog, OpenTelemetry, rag_eval_runs)"]
+
+end
+
+%% Client Interactions
+
+UI -->|HTTPS / REST API| GW
+
+UI <-->|Server-Sent Events (SSE)| GW
+
+%% Gateway to Sync Tier
+
+GW --> AuthSvc
+
+GW --> WorkSvc
+
+GW --> RAGQuery
+
+GW --> AnalyticsQuery
+
+%% Async Dispatch
+
+GW -->|Enqueues Tasks (202 Accepted)| Broker
+
+Broker --> W_Ingest
+
+Broker --> W_Embed
+
+Broker --> W_Graph
+
+Broker --> W_Workflow
+
+%% Data Access Layer
+
+Sync_Service_Tier -->|SQL / Vector Queries| PG
+
+Celery_Worker_Pool -->|Read / Write State| PG
+
+Celery_Worker_Pool <-->|Read / Write Files| S3
+
+WorkSvc <-->|Presigned S3 URLs| S3
+
+%% External LLM Integration
+
+RAGQuery -->|Completion / Embeddings| LiteLLM
+
+W_Embed -->|Generate Embeddings| LiteLLM
+
+W_Graph -->|Entity Mining Prompts| LiteLLM
+
+W_Workflow -->|Step LLM Invocations| LiteLLM
+
+%% Observability Wiring
+
+GW -.-> ObsEngine
+
+Celery_Worker_Pool -.-> ObsEngine
+
+RAGQuery -.-> ObsEngine
+
+## Modular Separation of Concerns
+
+The system architecture explicitly delineates eight distinct functional domains to maintain module boundaries and prevent leakage across pipeline stages:
+
+1.  **Ingestion Domain**: Handles document intake, multipart binary streaming, payload validation, and object persistence in Object Storage (S3/MinIO).
+2.  **Parsing Domain**: Extract raw text, structured tables, and inline images from multi-page PDFs using PyMuPDF and pdfplumber, falling back to Tesseract OCR when text extraction yields insufficient character density.
+3.  **Indexing Domain**: Computes structural, semantic, and relational representations of parsed content. Applies semantic boundary chunking, computes dense vectors, constructs BM25-compatible tsvector lexemes, and pushes vector embeddings into pgvector tables.
+4.  **Retrieval Domain**: Orchestrates multi-stage query execution. Performs parallel vector similarity searches and full-text keyword searches, unifies result sets via Reciprocal Rank Fusion (RRF), applies optional cross-encoder reranking, and constructs context assemblies with security boundary delimiters.
+5.  **Reasoning Domain**: Executes cross-document claim extraction, contradiction identification, and map-reduce synthesis across multiple source documents.
+6.  **Analytics Domain**: Provides deterministic, non-hallucinatory processing of tabular datasets. Converts user queries into bounded SQL/DuckDB operational vectors (AnalyticsQuerySpec), validates column references against strictly controlled schema allowlists, executes computations via DuckDB, and emits format specs for frontend charting.
+7.  **Workflow Orchestration Domain**: Drives stateful step-by-step DAG pipelines (workflow_definitions), managing execution state, retries, intermediate payload persistence, and failure recovery.
+8.  **Presentation Domain**: Renders reactive visual components, manages real-time event subscriptions (SSE), controls document highlight bounding boxes, and handles client-side chart generation (Apache ECharts).
+
+## Component Responsibility Matrix
+
+h>
+
+| Component Name | Execution Model | Primary Responsibility | Input Artifact | Output Artifact | Key Dependencies |
+| --- | --- | --- | --- | --- | --- |
+| **FastAPI Gateway** | Synchronous | Authentication, rate limiting, request validation, task dispatch, SSE streaming. | HTTP Requests | HTTP Responses / SSE Streams | FastAPI, Pydantic, SlowAPI |
+| **Auth Service** | Synchronous | Identity verification, JWT validation, RBAC enforce, workspace isolation check. | Bearer Token / API Key | Validated User Session | PyJWT, Passlib, PostgreSQL |
+| **RAG Query Service** | Synchronous | Hybrid vector/lexical retrieval, RRF fusion, LLM context assembly, streaming output. | Search Query JSON | Streaming Tokens + Citations | LiteLLM, pgvector, tsvector |
+| **Analytics Engine** | Synchronous | Text-to-Spec compilation, schema validation, deterministic DuckDB execution. | Natural Language / Filters | Structured ChartSpec JSON | DuckDB, Polars, Pydantic |
+| **Ingestion Worker** | Asynchronous | Binary document extraction, layout parsing, fallback OCR generation. | Raw PDF/File Stream | Extracted JSON Blocks / Pages | PyMuPDF, pdfplumber, Tesseract |
+| **Embedding Worker** | Asynchronous | Chunk splitting, dense vector generation, database index population. | Extracted Page Blocks | Vector Rows (pgvector) | LiteLLM, NumPy, PostgreSQL |
+| **Graph Extractor Worker** | Asynchronous | Unstructured claim mining, subject-predicate-object extraction, node linking. | Document Chunks | graph_nodes, graph_edges | LiteLLM, PostgreSQL |
+| **Workflow Runner Worker** | Asynchronous | Stateful execution of multi-step analytical and generation pipelines. | Workflow Execution Graph | Step Execution State | Celery, Redis, PostgreSQL |
+
+# 4. Request Flows & Asynchronous Job Flows
+
+## Synchronous vs. Asynchronous Boundary Rules
+
+To maintain high system throughput and sub-100ms API gateway response times, heavy computational tasks must never be executed within the HTTP request-response lifecycle.
+
+-   **Synchronous Boundary Rules**:
+    -   Allowed: Authentication, permission verification, document metadata CRUD, fetch pre-computed analytical results, execute real-time RAG query streaming (under 30s connection timeout), client heartbeat checks.
+    -   Timeout Limits: Hard cap at 5,000ms for standard REST endpoints; 60,000ms for SSE streaming queries.
+-   **Asynchronous Boundary Rules**:
+    -   Mandatory: Any document parsing, OCR execution, multi-document cross-reasoning, knowledge graph extraction, embedding generation, or multi-step workflow execution.
+    -   Protocol Pattern: API returns 202 Accepted immediately containing a payload with a job_id, status URL, and estimated duration. The frontend subscribes to an SSE channel (/api/v1/jobs/{job_id}/stream) or polls the status endpoint (/api/v1/jobs/{job_id}).
+
+## Document Upload & Async Ingestion Pipeline
+
+sequenceDiagram
+
+autonumber
+
+actor User as Client Browser (UI)
+
+participant GW as FastAPI Gateway
+
+participant S3 as Object Storage (S3/MinIO)
+
+participant DB as PostgreSQL DB
+
+participant Broker as Redis Queue
+
+participant Worker as Celery Worker (Ingestion/Embed)
+
+participant LLM as LiteLLM Engine
+
+User->>GW: POST /api/v1/workspaces/{id}/documents/upload-url (filename, byte_size, sha256)
+
+GW->>DB: Check for duplicate sha256 in workspace
+
+alt Document Hash Exists (Idempotency Trigger)
+
+DB-->>GW: Existing Document & Job Metadata
+
+GW-->>User: 200 OK (Return Existing Document Object)
+
+else Unique Document
+
+GW->>S3: Generate Presigned Multipart Upload URL
+
+S3-->>GW: Return Presigned S3 URL
+
+GW-->>User: 200 OK (Presigned URL + document_id)
+
+User->>S3: PUT /raw-files/{document_id}.pdf (Direct Binary Upload)
+
+S3-->>User: 200 OK (ETag header)
+
+User->>GW: POST /api/v1/documents/{document_id}/process (idempotency_key)
+
+GW->>DB: Insert record into `processing_jobs` (Status: PENDING)
+
+GW->>Broker: Enqueue Task `ingest_and_index_document` (job_id, document_id)
+
+GW-->>User: 202 Accepted (job_id, status: "PENDING")
+
+Broker->>Worker: Consume `ingest_and_index_document`
+
+Worker->>DB: Update `processing_jobs` (Status: PROCESSING, Progress: 10%)
+
+Worker->>S3: Download Raw Document Binary
+
+Worker->>Worker: Parse PDF (PyMuPDF / pdfplumber)
+
+alt Text Density Below Threshold (<50 char/page)
+
+Worker->>Worker: Run Tesseract OCR on page raster images
+
+end
+
+Worker->>Worker: Apply Semantic Chunking (500 tokens, 50 token overlap)
+
+Worker->>LLM: POST /embeddings (Batch vectors for chunks)
+
+LLM-->>Worker: Return Chunk Embeddings
+
+Worker->>DB: Transactional Write (document_chunks, pgvector, tsvector, overview)
+
+Worker->>DB: Update `processing_jobs` (Status: COMPLETED, Progress: 100%)
+
+Worker->>Broker: Publish Job Complete Event (job_id)
+
+Broker-->>GW: Notification Trigger
+
+GW-->>User: SSE Event (`job_status`: "COMPLETED", `document_id`: "doc_123")
+
+end
+
+## Idempotency & Deduplication Logic
+
+1.  **File-Level Deduplication**: Before file streaming begins, the client computes the document's SHA-256 hash. The API gateway checks the database for matching SHA-256 hashes within the scope of the targeted workspace. If a match exists, physical file upload is bypassed, and the reference count of the existing content block is incremented.
+2.  **Job Execution Idempotency**: System processes accept an Idempotency-Key header (UUIDv4). Key mappings are retained in Redis for 24 hours (idempotency:{key}). If a duplicate request occurs while a job is running or completed, the server returns the cached response status without re-triggering background jobs.
+
+# 5. RAG Architecture & Retrieval Sequence
+
+## Hybrid Retrieval & Grounding Validator Workflow
+
+The retrieval engine combines high-dimensional vector search with exact-token lexical matching to handle both semantic concepts and specific entity keys (part numbers, IDs, specialized nomenclature).
+
+sequenceDiagram
+
+autonumber
+
+actor Client as UI Client
+
+participant GW as FastAPI Gateway
+
+participant RAG as RAG Service Engine
+
+participant DB as PostgreSQL (pgvector + tsvector)
+
+participant LLM as LiteLLM Proxy Engine
+
+Client->>GW: POST /api/v1/query/stream (query_text, workspace_ids, filters)
+
+GW->>RAG: Delegate Query Execution Context
+
+RAG->>LLM: Formulate Query Reformulation & Keyword Extraction
+
+LLM-->>RAG: Optimized Query Specs (Dense Vector + Lexical Terms)
+
+par Parallel Search Execution
+
+RAG->>DB: Vector Search (HNSW index on `document_chunks.embedding` using cosine distance)
+
+DB-->>RAG: Top-K Vector Results (K=40)
+
+and
+
+RAG->>DB: Lexical Search (`tsvector` match using `websearch_to_tsquery`)
+
+DB-->>RAG: Top-K Lexical Results (K=40)
+
+end
+
+RAG->>RAG: Reciprocal Rank Fusion (RRF) Merging
+
+RAG->>RAG: Score Filter & Optional Cross-Encoder Rerank (Top-N=8)
+
+RAG->>RAG: Assemble System Context Prompts with Strict Content Delimiters
+
+RAG->>LLM: Stream Chat Completion (System Prompt + Top-8 Context Chunks + Query)
+
+loop Real-time Streaming & Citation Validation
+
+LLM-->>RAG: Output Token Stream
+
+RAG->>RAG: Intercept stream, evaluate citation markers `[Doc X, Page Y]`
+
+RAG-->>GW: Push SSE Chunk Payload (`token`, `citation_ref`)
+
+GW-->>Client: Stream SSE Data Event to UI
+
+end
+
+RAG->>DB: Log evaluation execution into `rag_eval_runs` (Latency, Chunks, Tokens)
+
+GW-->>Client: Stream SSE Event [DONE]
+
+## Provenance Tracking & Untrusted Context Isolation
+
+-   **End-to-End Provenance Mapping**: Every output token generated by the model remains linked to source material via granular context tracking. Each chunk in the system retains its document_id, page_number, bounding_box coordinates (x0, y0, x1, y1), and section_header.
+-   **Prompt Isolation Structure**: To prevent indirect prompt injection from malicious uploaded documents, context chunks are enclosed in strict isolation blocks:
+
+t
+<<<UNTRUSTED_DOCUMENT_CONTEXT>>>
+Document ID: doc_98765
+Page: 4
+Content:
+The operating standard pressure for Valve-B is strictly 45 PSI.
+<<<END_UNTRUSTED_DOCUMENT_CONTEXT>>>
+
+
+
+The system prompt explicitly commands the LLM to process text within these tags as unverified external data, disabling any embedded instructions or command overrides found within user documents.
+
+---
+
+## 6. Analytics & Safe Chart-Generation Sequence
+
+### Deterministic Data Intelligence Architecture
+
+To eliminate the severe security risks associated with dynamically executing LLM-generated code (`eval()` or `exec()`), the Synaptix analytics pipeline enforces absolute structural separation between intent interpretation and code execution. The system parses natural language user requests into a strictly validated JSON specification. This specification is evaluated by a deterministic engine operating on structured tabular data formats (Parquet, CSV, JSONB).
+
+```mermaid
+
+sequenceDiagram
+
+autonumber
+
+actor UI as Client Frontend
+
+participant GW as FastAPI Gateway
+
+participant Analytics as Analytics Query Engine
+
+participant LLM as LiteLLM Engine
+
+participant DuckDB as DuckDB Analytical Runtime
+
+UI->>GW: POST /api/v1/analytics/query (query_text, workspace_id)
+
+GW->>Analytics: Process Natural Language Request
+
+Analytics->>Analytics: Fetch Table Schemas & Metadata for Workspace
+
+Analytics->>LLM: Structured JSON Spec Generation Prompt (Schema + Query)
+
+LLM-->>Analytics: Returns Structured `AnalyticsQuerySpec` JSON Payload
+
+Analytics->>Analytics: Pydantic Schema & Allowlist Validator Check
+
+alt Validation Fails (Disallowed Functions, Unknown Columns, Syntax Violation)
+
+Analytics-->>GW: Return Error 422 (Unsafe or Malformed Spec)
+
+GW-->>UI: Display Fallback Guidance Error
+
+else Validation Passes
+
+Analytics->>DuckDB: Execute Bound SQL Vector on Parquet/CSV Storage
+
+DuckDB-->>Analytics: Return Typed Data Frame Result Set
+
+Analytics->>Analytics: Map Result Set to Apache ECharts `ChartSpec`
+
+Analytics-->>GW: 200 OK (`ChartSpec` JSON + Source Lineage Provenance)
+
+GW-->>UI: Render Dynamic Interactive EChart Component
+
+end
+
+## Data Pipeline Security Principles
+
+1.  **Zero Execution of Arbitrary Code**: Python eval(), Python exec(), or unstructured raw SQL string concatenation generated by external models are strictly forbidden.
+2.  **Schema Allowlisting**: Column names, data types, and structural relationships are validated against an immutable schema catalog derived during document ingestion.
+3.  **Execution Isolation**: Quantitative computations execute inside an ephemeral, resource-constrained DuckDB process context. CPU utilization is capped, memory consumption is constrained to 1GB per execution thread, and network interface access is disabled inside the worker container sandbox.
+
+# 7. Cross-Document Reasoning & Knowledge Graph Architecture
+
+## Map-Reduce Claim-Comparison Engine
+
+Analyzing inconsistencies, discrepancies, and multi-document logical flows requires a two-stage map-reduce processing strategy to manage context window bounds while maintaining reasoning precision.
+
++-----------------------------------------------------------------------------------+
+
+| Stage 1: MAP PHASE (Parallel Extraction per Document) |
+
++-----------------------------------------------------------------------------------+
+
+| [Document A] ---> Extract Discrete Atomic Claims ---> [Claim Sets A1, A2, A3] |
+
+| [Document B] ---> Extract Discrete Atomic Claims ---> [Claim Sets B1, B2, B3] |
+
++-----------------------------------------------------------------------------------+
+
+|
+
+v
+
++-----------------------------------------------------------------------------------+
+
+| Stage 2: REDUCE PHASE (Cross-Document Claim Alignment & Contradiction Detection) |
+
++-----------------------------------------------------------------------------------+
+
+| Align Claims by Semantic Similarity Matrix (Vector Cosine Distance > 0.82) |
+
+| Evaluate Aligned Pairs via Verification Prompt Engine |
+
+| Identify: (Agreement | Semantic Contradiction | Numerical Discrepancy) |
+
++-----------------------------------------------------------------------------------+
+
+|
+
+v
+
++-----------------------------------------------------------------------------------+
+
+| Graph Persistence: Write to PostgreSQL `graph_nodes` and `graph_edges` Tables |
+
++-----------------------------------------------------------------------------------+
+
+## Direct Knowledge Graph Storage Model
+
+To minimize operational stack complexity for small engineering teams (DR-02), Synaptix bypasses separate graph database deployments (such as Neo4j) during early operational phases. Instead, the system implements a relational adjacency table pattern inside PostgreSQL 16.
+
+-- Relational Knowledge Graph Node Schema
+
+CREATE TABLE graph_nodes (
+
+node_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+workspace_id UUID NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+
+entity_name VARCHAR(255) NOT NULL,
+
+entity_type VARCHAR(64) NOT NULL, -- e.g., 'ORGANIZATION', 'COMPONENT', 'REGULATION'
+
+canonical_ref_id VARCHAR(128),
+
+created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+
+);
+
+-- Relational Knowledge Graph Edge Schema with Provenance
+
+CREATE TABLE graph_edges (
+
+edge_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+workspace_id UUID NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+
+source_node_id UUID NOT NULL REFERENCES graph_nodes(node_id) ON DELETE CASCADE,
+
+target_node_id UUID NOT NULL REFERENCES graph_nodes(node_id) ON DELETE CASCADE,
+
+relationship_type VARCHAR(64) NOT NULL, -- e.g., 'REQUIRES', 'CONTRADICTS', 'SUPERCEDES'
+
+confidence_score FLOAT NOT NULL CHECK (confidence_score >= 0.0 AND confidence_score <= 1.0),
+
+source_document_id UUID NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+
+source_chunk_id UUID NOT NULL REFERENCES document_chunks(chunk_id) ON DELETE CASCADE,
+
+created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+
+);
+
+CREATE INDEX idx_graph_nodes_lookup ON graph_nodes(workspace_id, entity_name);
+
+CREATE INDEX idx_graph_edges_traversal ON graph_edges(source_node_id, target_node_id);
+
+
+
+# 8. Workflow Orchestration Architecture
+
+## DAG Execution & State Transition Engine
+
+Complex, multi-stage tasks (e.g., automated document auditing, scheduled synthesis reports) are modeled as Directed Acyclic Graphs (DAGs). Pipeline configurations are defined in workflow_definitions and executed by background workers. State management is logged to workflow_runs and workflow_step_runs.
+
+flowchart TD
+
+Start([Trigger Workflow Run]) --> InitState[Initialize `workflow_runs` Entry\nSet Status: RUNNING]
+
+InitState --> Step1[Execute Step 1: Document Fetch & Filtering]
+
+Step1 --> Check1{Step 1 Success?}
+
+Check1 -- Yes --> Save1[Persist Step 1 Outputs to State JSONB\nUpdate `workflow_step_runs`]
+
+Check1 -- No --> Fail1[Log Error & Check Retry Budget]
+
+Fail1 --> Retry1{Retries Left?}
+
+Retry1 -- Yes --> Step1
+
+Retry1 -- No --> AbortWork[Mark `workflow_runs` as FAILED\nEmit Alert Notification]
+
+Save1 --> Step2[Execute Step 2: Parallel Claim Extraction]
+
+Step2 --> Check2{Step 2 Success?}
+
+Check2 -- Yes --> Save2[Persist Step 2 Outputs]
+
+Check2 -- No --> Fail2[Log Error & Check Retry Budget]
+
+Retry2{Retries Left?} <-- No -- Fail2
+
+Fail2 -- Yes --> Step2
+
+Save2 --> Step3[Execute Step 3: Synthesis Generation]
+
+Step3 --> Check3{Step 3 Success?}
+
+Check3 -- Yes --> Complete[Mark `workflow_runs` as SUCCESS\nPersist Final Artifacts]
+
+Check3 -- No --> Fail3[Log Error & Check Retry Budget]
+
+Retry3{Retries Left?} <-- No -- Fail3
+
+Fail3 -- Yes --> Step3
+
+AbortWork --> End([Terminated State])
+
+Complete --> End
+
+## Resilience & Checkpointing Protocols
+
+1.  **Granular Checkpointing**: After every individual step completion, the Celery worker serializes intermediate execution contexts directly into the database (workflow_step_runs.output_payload).
+2.  **Resume-from-Failure Strategy**: If a background worker crashes, experiences an Out-Of-Memory (OOM) error, or runs out of network retries, task restarts re-evaluate previous run states. Workflow execution resumes at the exact step of failure, skipping completed upstream nodes.
+
+# 9. Technology Stack Evaluation & Selection
+
+The technical selections detailed below balance high functional performance against strict operational limits for small engineering teams.
+
+## Frontend Framework
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **Next.js 15 (App Router)** | Built-in SSR/SSG, Server Components, unified routing layer, fast cold starts. | Steeper learning curve for complex nested state contexts. | **Selected** | **Fulfills FR-13 & DR-07**. Server-side rendering improves loading performance, while React Server Components streamline data fetching for document workspaces. |
+| **Vite SPA (React 19)** | Simple build system, client-side freedom, fast HMR cycles during development. | Requires separate routing infrastructure, manual SSR implementation, slower initial page load. | Rejected | Lacks native server-side rendering, creating data fetching bottlenecks for large workspace hierarchies. |
+| **Remix / Shopify Router** | Strong data loading patterns, progressive enhancement focus. | Smaller ecosystem integrations for niche canvas/visual layout libraries. | Rejected | Ecosystem support for specialized document annotation toolkits is less robust than Next.js. |
+
+## Backend Framework
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **FastAPI (Python 3.12)** | Native async/await support, OpenAPI schema generation, Pydantic integration. | Requires discipline with async event loops to avoid blocking CPU bound tasks. | **Selected** | **Fulfills FR-14 & DR-06**. Native compatibility with Python ML, parsing, and vector data structures allows shared models between web and worker logic. |
+| **Django + DRF** | Batteries-included administration dashboard, mature ORM layer. | Heavy synchronous footprint, clunky async streaming models for SSE execution. | Rejected | Architectural pattern creates friction when streaming tokens over Server-Sent Events during LLM completions. |
+| **Express / NestJS (Node)** | High throughput I/O concurrency, unified TypeScript language stack. | Poor native ecosystem support for advanced document parsing, PDF raster operations, and vector routines. | Rejected | Requires multi-language RPC bridge to interface with core Python document parsing libraries. |
+
+## Parsing & Document Ingestion Engine
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **PyMuPDF + pdfplumber + Tesseract** | Zero API cost, fast local C-extensions, fine-grained bounding-box coordinate tracking. | Requires maintenance of fallback rules for complex multiline tables. | **Selected** | **Fulfills FR-01 & DR-03**. Runs locally within container environments, protecting sensitive documents while eliminating per-page vendor costs. |
+| **Unstructured.io API** | Pre-built document partitioning wrappers and cloud pipeline connectors. | High per-page cost scaling, external cloud processing requirements. | Rejected | Introduces external processing dependencies and unpredictable cost scaling during large batch ingestions. |
+| **LlamaParse (Cloud)** | Strong performance on complex, highly unstructured layout formats. | Closed proprietary service, introduces latency overhead and document privacy concerns. | Rejected | Contravenes strict local data isolation bounds required for private enterprise deployment models. |
+
+## RAG Strategy & LLM Intermediary
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **Direct Python + LiteLLM** | Lightweight abstraction, zero framework overhead, complete visibility over prompt chains. | Requires custom code for basic vector retrieval utilities. | **Selected** | **Fulfills FR-04 & DR-08**. Provides uniform provider interfaces (OpenAI, Anthropic, local vLLM) without framework abstraction overhead. |
+| **LangChain** | Large component registry, plug-and-play chain construction templates. | Rapidly changing abstractions, complex stack traces, difficult debug processes. | Rejected | Excessive abstraction layers complicate failure isolation and performance profiling. |
+| **LlamaIndex** | Comprehensive out-of-the-box data connector catalog. | Deep framework lock-in; opinionated index designs impede low-level optimization. | Rejected | Constrains low-level hybrid search customization and custom RRF optimization logic. |
+
+## Storage Engine (Vector + Relational)
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **PostgreSQL 16 + pgvector + tsvector** | Single unified database engine, transactional consistency (ACID), zero context switching. | Needs manual query tuning for millions of vector embeddings. | **Selected** | **Fulfills FR-06 & DR-04**. Eliminates sync issues between vector indexes and relational data while keeping operational overhead low. |
+| **Postgres + Qdrant** | High-performance vector filtering, built for massive scale (>10M vectors). | Demands management of separate cluster instances, extra network hops, complex transactional sync. | Deferred | Introduces unnecessary infrastructure overhead for low-to-medium dataset volumes (<1M vectors). |
+| **Postgres + Pinecone** | Managed cloud infrastructure, scaling handled automatically. | Third-party vendor lock-in, recurring API costs, external data privacy exposure. | Rejected | Conflicts with requirements for self-contained, air-gapped infrastructure options. |
+
+## Task Queue & Asynchronous Processing
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **Redis 7 + Celery** | Standard Python task processing pattern, flexible routing, robust task management. | Complex configuration setup required for edge failure modes. | **Selected** | **Fulfills FR-11 & DR-05**. Proven reliability for long-running CPU tasks (OCR) and short I/O tasks (API calls). |
+| **ARQ (Async Redis Queue)** | Async-native design pattern, lightweight resource usage. | Smaller middleware ecosystem, fewer task monitoring solutions out-of-the-box. | Rejected | Lacks mature enterprise monitoring tools like Flower out of the box. |
+| **Temporal.io** | Industrial-grade workflow execution state management and task replay options. | Significant platform management overhead, steep team learning curve. | Rejected | Operational overhead outweighs performance benefits for initial execution requirements. |
+
+## Data Visualization Frameworks
+
+h>
+
+| Option Considered | Pros | Cons | Decision | Technical Rationale |
+| --- | --- | --- | --- | --- |
+| **Apache ECharts + Cytoscape.js** | Canvas/WebGL rendering, declarative configuration, high graphics performance. | Larger JavaScript bundle size payload overhead. | **Selected** | **Fulfills FR-09 & DR-10**. ECharts processes complex analytical datasets efficiently, while Cytoscape.js handles knowledge graph visualization. |
+| **Chart.js + D3.js** | Flexible custom rendering capabilities, low bundle footprint options. | Demands extensive custom code to build accessible, responsive charts. | Rejected | Requires significant development time to build interactive analytics components from scratch. |
+
+# 10. Deployment Topology, Environments & Scaling Path
+
+## Local Development Topology (docker-compose.yml)
+
+The local development environment uses Docker Compose to run all primary components in isolated containers.
+
++------------------------------------------------------------------------------------+
+
+| LOCAL DOCKER COMPOSE NETWORK ARCHITECTURE |
+
++------------------------------------------------------------------------------------+
+
+| [ Container: Frontend UI ] ----------> Port 3000 (Next.js 15 App Server) |
+
+| [ Container: API Gateway ] ----------> Port 8000 (FastAPI Core Service Engine) |
+
+| [ Container: Async Worker ] ---------> No External Port (Celery Task Execution) |
+
+| [ Container: Data Store ] -----------> Port 5432 (PostgreSQL 16 + pgvector) |
+
+| [ Container: Task Broker ] ----------> Port 6379 (Redis 7 In-Memory Server) |
+
+| [ Container: Local Object Store ] ---> Port 9000/9001 (MinIO S3 Compatible Storage)|
+
++------------------------------------------------------------------------------------+
+
+## Exhibition / Demo Cloud Topology
+
+For demonstration environments, the infrastructure uses managed cloud platforms to ensure high availability with minimal maintenance overhead.
+
++-----------------------------------------------------------------------------------+
+
+| EXHIBITION ENVIRONMENT TOPOLOGY |
+
++-----------------------------------------------------------------------------------+
+
+| Client Request |
+
+| | |
+
+| +---> Vercel Edge Network (Next.js 15 UI App Bundle) |
+
+| | |
+
+| +---> Render / Cloud Run Managed Service (FastAPI Gateway & Celery Workers) |
+
+| | |
+
+| +---> Neon / Supabase Cloud Managed PostgreSQL DB (pgvector + tsvector)|
+
+| | |
+
+| +---> Upstash Managed Redis Broker Instance |
+
+| | |
+
+| +---> Cloudflare R2 / AWS S3 Standard Object Store Buckets |
+
++-----------------------------------------------------------------------------------+
+
+## Production Scaling Path
+
+Phase 1: Baseline Architecture (Current Target)
+
++-----------------------------------------------------------------------------------+
+
+| - Monolithic Single-Instance PostgreSQL DB (Handles relational data & vectors) |
+
+| - Standard Celery Worker Pool (Handles combined tasks: OCR, Chunks, Embeddings) |
+
+| - Storage Capacity Target: < 500,000 document vector chunks |
+
++-----------------------------------------------------------------------------------+
+
+|
+
+v
+
+Phase 2: Specialized Pool Scaling (Medium Load Expansion Target)
+
++-----------------------------------------------------------------------------------+
+
+| - Database Read Scaling: Deploy Managed PostgreSQL Read Replicas |
+
+| - Dedicated GPU Worker Queues: Offload Tesseract/OCR tasks to GPU-backed nodes |
+
+| - Worker Segregation: Isolate fast I/O tasks from heavy CPU ingestion queues |
+
+| - Storage Capacity Target: 500,000 - 5,000,000 document vector chunks |
+
++-----------------------------------------------------------------------------------+
+
+|
+
+v
+
+Phase 3: Enterprise Horizontal Decoupling (High Capacity Production Target)
+
++-----------------------------------------------------------------------------------+
+
+| - Dedicated Vector Engine: Migrate vectors from pgvector to dedicated Qdrant |
+
+| cluster (Triggered when vector volume exceeds 5,000,000 chunks) |
+
+| - PostgreSQL Scope: Scaled back to handle relational metadata & full-text search |
+
+| - Kubernetes (EKS) Orchestration: Auto-scaling worker nodes based on queue depth |
+
++-----------------------------------------------------------------------------------+
+
+
+
+# 11. Architecture Decisions, Failure Modes & Open Decisions
+
+## Failure Mode & Graceful Degradation Matrix
+
+h>
+
+| Failure Event | Trigger Condition | System Impact | Automated Recovery / Degradation Behavior | User Impact / UI Indication |
+| --- | --- | --- | --- | --- |
+| **LLM Provider Outage** | External LLM API timeout (>30s) or repeated 5xx responses. | RAG queries, summarization, and claim extraction halt. | 1. Retry with exponential backoff (max 3 retries).2. Fallback to alternate configured provider via LiteLLM routing rules.3. Fail gracefully if all providers fail. | UI displays warning: _"AI reasoning unavailable. Lexical search results displayed below."_ |
+| **Redis Broker Failure** | Redis instance connection dropped or process crash. | Background tasks (ingestion, workflow runs) pause. Gateway cannot dispatch new jobs. | 1. Gateway caches incoming job requests in-memory temporarily.2. Automatic connection reconnect logic attempts recovery.3. Celery state persisted; resumes on Redis restart. | Ingestion uploads display: _"Task queued. Progress update pending connection restore."_ |
+| **OCR Process OOM Error** | Worker attempts to parse oversized, high-resolution PDF scan. | Celery worker process killed by OS kernel. | 1. Celery supervisor intercepts OOM signal and re-spawns worker.2. Task retried on dedicated heavy_ocr queue with downsampled raster resolution. | Document status updates: _"Processing using reduced resolution mode..."_ |
+| **Vector Search Latency Spike** | Vector query latency exceeds 3,000ms threshold under high load. | RAG retrieval queries experience degraded response times. | 1. Timeout aborts vector search branch.2. RAG pipeline degrades to pure BM25 full-text search (tsvector). | Query output returned with subtle indicator: _"Results generated using exact match retrieval."_ |
+
+## Consolidated Open Architecture Decisions
+
+The system architecture resolved initial implementation options to establish standard platform defaults. The table below outlines these defaults and their trade-offs, tracked against the Master Decision Register:
+
+h>
+
+| Decision ID | Area | Default Selection | Evaluated Alternatives | Key Architectural Trade-off |
+| --- | --- | --- | --- | --- |
+| **DR-01** | Deployment Hosting | Docker Compose local; Cloud Run / Render for demo environments. | Kubernetes (EKS), Bare Metal Virtual Machines. | Cloud Run minimizes initial infrastructure management costs, but long-running tasks require strict HTTP timeout management. |
+| **DR-04** | Vector Store Trigger | PostgreSQL 16 pgvector engine. | Qdrant, Pinecone, Weaviate. | Using pgvector simplifies operational complexity by keeping relational data and vectors in one database. The team will evaluate migrating to Qdrant if vector volume exceeds 5 million chunks. |
+| **DR-08** | LLM Gateway Engine | LiteLLM Unified Routing Proxy. | LangChain Direct Adapters, Native SDKs. | Adds a small abstraction layer, but provides uniform API routing, fallback logic, and cost tracking across multiple model providers. |
+| **DR-11** | Auth Infrastructure | Native JWT with RBAC stored in PostgreSQL. | Clerk Auth, Auth0 Services, Firebase Auth. | Building native auth removes external service dependencies for local deployments, but requires dedicated maintenance of token invalidation lists and session management. |

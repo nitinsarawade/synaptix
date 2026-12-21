@@ -1,0 +1,5 @@
+# Security tests live here.
+#
+# GATE-01 (cross-workspace isolation) and GATE-02 (analytics sandbox) require an
+# authenticated API surface and mutations, neither of which exists in Phase 0.
+# test_idor.py and test_sanitization.py arrive with Phase 1 per DOC-04 §15.

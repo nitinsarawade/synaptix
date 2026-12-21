@@ -1,0 +1,1 @@
+"""Synaptix RAG & grounding package."""

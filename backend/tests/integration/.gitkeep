@@ -1,0 +1,6 @@
+# Integration tests live here.
+#
+# They will boot real PostgreSQL (pgvector), Redis and MinIO instances through
+# Testcontainers (DOC-04 §15) and are added with the features they cover
+# (upload pipeline, migrations, Celery tasks). No integration test is possible
+# in Phase 0 because none of those features exist yet.

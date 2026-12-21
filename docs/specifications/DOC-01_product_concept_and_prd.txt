@@ -1,0 +1,493 @@
+Synaptix — Product Concept, Master Decision Register & PRD
+
+# 1. Document Metadata & Change Log
+
+## Metadata
+
+-   **Document ID:** DOC-01
+-   **Title:** Synaptix — Product Concept, Master Decision Register & PRD
+-   **Version:** 1.0
+-   **Date:** 2026-12-02
+-   **Status:** Draft
+-   **Owner Role:** Senior Product Architect & Technical Documentation Lead
+
+## Change Log
+
+h>
+
+| Version | Date | Description of Changes | Author / Role |
+| --- | --- | --- | --- |
+| v1.0 | 2026-12-02 | Initial Draft — Created PRD and Master Decision Register | Senior Product Architect |
+
+# 2. Master Decision Register (Shared Across System)
+
+This register acts as the single source of truth for high-level architecture decisions across the Synaptix engineering ecosystem.
+
+h>
+
+| ID | Domain / Area | Status | Recommended Default | Alternatives Considered | Rationale & Key Trade-offs |
+| --- | --- | --- | --- | --- | --- |
+| **DR-01** | Frontend Framework | **OPEN DECISION (Hosting) / Approved (Stack)** | Next.js 15 (App Router, React 19, TS), Tailwind CSS, shadcn/ui, TanStack Query, ECharts, Cytoscape.js. | SPA (Vite + React), Remix | High performance, server-side rendering capability, and rich ecosystem for complex data visualisations. _Open: Vercel Cloud vs Self-Hosted Docker._ |
+| **DR-02** | Backend API Framework | Approved Default | Python 3.12 + FastAPI + Pydantic v2 | Node.js (NestJS), Go (Gin) | Native access to Python ML/data processing libraries (Polars, SciPy, PyMuPDF) with high-performance async IO. |
+| **DR-03** | Async Jobs & Task Queue | Approved Default | Redis 7 + Celery | RabbitMQ + Celery, ARQ, Temporal | High-throughput, battle-tested background execution for heavy PDF OCR, embedding batching, and async analytics pipelines. |
+| **DR-04** | Primary & Vector Database | **OPEN DECISION** | PostgreSQL 16 + pgvector (HNSW index) + tsvector (BM25 keyword search) | Qdrant, Pinecone, Weaviate | Keeps spatial metadata, relational structures, and vector embeddings co-located in a single engine. _Open: pgvector vs Qdrant for scaling._ |
+| **DR-05** | Object & Blob Storage | Approved Default | S3-Compatible API (MinIO for local dev, AWS S3 / Cloudflare R2 for prod) | Local File System, Postgres Large Objects | Decouples binary storage (PDFs, raw uploads) from relational state; enables signed URL streaming directly to client browser. |
+| **DR-06** | Parsing & OCR Engine | Approved Default | PyMuPDF + pdfplumber (PDF), Tesseract OCR (Scanned), python-docx, openpyxl / Polars (XLSX/CSV) | Unstructured API, LlamaParse, AWS Textract | Local processing guarantees low operational latency, cost control, and full data privacy compliance. Vision OCR deferred to Phase 2. |
+| **DR-07** | RAG Pipeline Orchestration | Approved Default | Direct Python Pipeline + LiteLLM Provider Abstraction Layer | LangChain, LlamaIndex | Eliminates black-box framework overhead, allowing strict provenance tracking, context-window controls, and custom prompt injection barriers. |
+| **DR-08** | LLM, Embeddings & Reranking | **OPEN DECISION** | LiteLLM -> Gemini 2.5 Flash / text-embedding-3-small (1536d) + RRF + Cross-Encoder | OpenAI GPT-4o-mini, Cohere Rerank v3 | High-throughput, cost-effective inference. _Open: Gemini 2.5 Flash vs GPT-4o-mini performance/cost balance._ |
+| **DR-09** | Deterministic Engine | Approved Default | Polars + DuckDB + SciPy executing strict JSON AnalyticsQuerySpec | LLM Python Code Execution Sandbox (REPL) | **Zero-Tolerance for Hallucination.** LLMs only emit structural specs; validated calculations execute deterministically on real tabular engines. |
+| **DR-10** | Knowledge Graph Storage | Approved Default | PostgreSQL Adjacency & Provenance Tables (graph_nodes, graph_edges) | Neo4j, Amazon Neptune | Prevents infrastructure overhead in MVP. Postgres SQL/CTE queries handle depth-2 relational traversal efficiently with transactional integrity. |
+| **DR-11** | Auth & Multi-Tenancy Isolation | **OPEN DECISION** | FastAPI JWT (HTTP-Only Secure Cookies) + Argon2id + Strict workspace_id Row Level Security | Clerk, Auth0, Supabase Auth | Full ownership of user identity and data boundary enforcement. _Open: Self-hosted custom JWT vs managed Auth (Clerk)._ |
+| **DR-12** | Telemetry & Observability | Approved Default | structlog (Structured JSON) + Postgres audit_events + rag_eval_runs | Datadog, OpenTelemetry + SigNoz | Zero-external-dependency observability for tracking embedding latency, retrieval precision, and audit compliance out of the box. |
+
+# 3. Table of Contents
+
+-   Document Metadata & Change Log
+-   Master Decision Register (Shared Across System)
+-   Table of Contents
+-   Executive Summary & Product Vision
+-   Problem Statement & User Pain Points
+-   Target Personas & Use Cases
+-   Product Principles & Six Core Differentiators
+-   User Journeys & End-to-End Scenarios
+-   Functional Scope & Non-Functional Requirements
+-   Scope Discipline: MVP vs. Exhibition/Demo vs. Phase 2+
+-   Success Metrics & Measurable Acceptance Outcomes
+-   Competitive Positioning
+-   Product Risks, Assumptions & Open Decisions
+
+# 4. Executive Summary & Product Vision
+
+## 4.1 Product Identity
+
+-   **Product Name:** Synaptix
+-   **Tagline:** _"Transform documents into connected knowledge through intelligent retrieval, analysis, and visualization."_
+-   **Category:** AI-Powered RAG-Based Document Intelligence Workspace.
+
+## 4.2 Vision & Core Philosophy
+
+Synaptix is an enterprise-grade document intelligence platform that bridges the gap between unstructured knowledge (PDFs, research papers, reports) and structured analysis (tabular data, statistical trends, knowledge graphs).
+
+Unlike standard LLM interfaces that treat documents as temporary text chunks, Synaptix establishes an interactive workspace. It preserves strict layout visual provenance down to exact page numbers, table cells, and visual bounding boxes. Users are empowered to query, compute, synthesize, and visualize multi-document corpora without risking statistical hallucinations or losing auditability.
+
++-----------------------------------------------------------------------------------+
+
+| SYNAPTIX WORKSPACE |
+
+| |
+
+| +-----------------------+ +-------------------------+ +-------------------+ |
+
+| | Multi-Format Ingest | | Hybrid Retrieval (RAG) | | Data Studio Engine| |
+
+| | - PDF, XLSX, CSV, DOCX| ->| - Vector (pgvector) | ->| - Deterministic | |
+
+| | - Structural Layout | | - Lexical (BM25) | | - Polars / DuckDB | |
+
+| +-----------------------+ +-------------------------+ +-------------------+ |
+
+| | |
+
+| v |
+
+| +-----------------------------------------------------------------------------+ |
+
+| | PROVENANCE & GRAPH ENGINE | |
+
+| | - Exact Bounding Box / Cell Traceability - Direct Citation Jump Engine | |
+
+| +-----------------------------------------------------------------------------+ |
+
++-----------------------------------------------------------------------------------+
+
+
+
+# 5. Problem Statement & User Pain Points
+
+Modern knowledge workers lose up to 30% of their working hours context-switching between PDF readers, spreadsheets, standalone LLM chat apps, and manual note-taking software.
+
+## Key Industry Pain Points:
+
+1.  **Fragmented Workflows:** Analyzing a collection of mixed-format files (PDF papers, XLSX balance sheets, DOCX policies) requires running distinct tools, leading to isolated insights and fragmented context.
+2.  **LLM Hallucinations in Quantitative Analysis:** Generic chat-with-PDF tools ask LLMs to compute numerical calculations in natural text generation. This leads to non-deterministic, unverified, and mathematically inaccurate outputs.
+3.  **Black-Box Citations:** Basic RAG implementations provide high-level document-level citations or hallucinated inline links without exact visual text highlights, cell references, or underlying context verification.
+4.  **Static, Non-Repeatable Explorations:** Standard LLM interactions are ephemeral. When a user establishes a valuable multi-step extraction and comparison sequence, there is no native path to package that logic into a reusable workflow.
+
+# 6. Target Personas & Use Cases
+
++------------------------------------------------------------------------------------+
+
+| TARGET PERSONA MATRIX |
+
++------------------------------------+-----------------------------------------------+
+
+| Persona 1: Academic / Research | Persona 2: Enterprise / Strategy |
+
+| Name: Aarav (MSc Student) | Name: Meera (Senior Operations Analyst) |
+
+| Primary Need: Deep Literature | Primary Need: Cross-Vendor & Financial |
+
+| Review & Research Mapping | Proposal Auditing |
+
++------------------------------------+-----------------------------------------------+
+
+## Persona 1: Academic Researcher (Aarav)
+
+-   **Role:** Master’s Student in Computer Science & Data Systems.
+-   **Context:** Synthesizing 15+ concurrent AI research papers, technical reports, and benchmark CSV outputs for a thesis literature review.
+-   **Pain Points:** Tracking conflicting experimental results across papers, mapping conceptual lineages, and manually building comparative summary tables.
+-   **Primary Synaptix Use Case:** Ingests paper corpora, generates cross-document comparative matrices, runs vector/lexical searches to locate edge-case methodology claims, and visualizes conceptual lineages via the Knowledge Graph.
+
+## Persona 2: Enterprise Strategy Analyst (Meera)
+
+-   **Role:** Senior Operations & Strategy Analyst at a global logistics firm.
+-   **Context:** Evaluating 8 competing vendor proposals, quarterly financial audit spreadsheets (XLSX), and regulatory compliance PDFs.
+-   **Pain Points:** Inaccurate AI summary estimations of balance sheets, tedious manual cross-referencing of financial metrics, and high error risk when transcribing values into executive slide decks.
+-   **Primary Synaptix Use Case:** Uses Data Studio to execute validated Polars/DuckDB calculations over extracted financial tables, inspects precise visual bounding boxes for compliance assertions, and exports execution traces for executive sign-off.
+
+# 7. Product Principles & Six Core Differentiators
+
+Synaptix is engineered around six foundational product principles that separate it from standard conversational wrappers:
+
++-----------------------------------------------------------------------------------+
+
+| SIX CORE PRODUCT DIFFERENTIATORS |
+
+| |
+
+| [1] Deep Layout Understanding ---> Structural layout, tables & OCR |
+
+| [2] Evidence-Linked Intelligence ---> Provenance down to page, cell & box |
+
+| [3] Cross-Document Intelligence ---> True cross-file comparative analysis |
+
+| [4] Interactive Data Intelligence ---> Deterministic code-free calculations |
+
+| [5] Reusable User Workflows ---> Parametric workflow creation & run |
+
+| [6] Knowledge Graph Exploration ---> Semantic & structural relational links |
+
++-----------------------------------------------------------------------------------+
+
+## Differentiator 1: Deep Layout-Aware Document Understanding
+
+Synaptix does not treat documents as unstructured raw strings. The ingestion engine parses layout elements—headers, footers, multi-column blocks, inline code, structural tables, and figure captions—maintaining hierarchical document trees. Scanned documents undergo automated Tesseract OCR with alignment matrix recovery.
+
+## Differentiator 2: Evidence-Linked Intelligence & Provenance
+
+Every insight, summary point, or answer emitted by Synaptix carries an immutable provenance object containing:
+
+-   file_id and document title
+-   Page number and exact character offsets
+-   Visual bounding boxes ([x_min, y_min, x_max, y_max]) for UI highlight rendering
+-   Cell indices (sheet_name, row_idx, col_idx) for tabular data
+
+The platform strictly differentiates between **Sourced Facts** (direct extraction), **Calculated Metrics** (deterministic engine output), **Synthesized Interpretations** (LLM reasoning), and **Hypotheses**.
+
+## Differentiator 3: True Cross-Document Intelligence
+
+Synaptix supports native multi-document querying. The retrieval engine balances context windows by fetching relevant passages across heterogeneous file groups, identifying direct consensus, logical contradictions, and research gaps.
+
+## Differentiator 4: Interactive Data Intelligence (Data Studio)
+
+To prevent mathematical hallucinations, Synaptix decouples numerical analytical queries from text-generation LLMs. When a user asks for aggregations, growth rates, or statistical distributions over tables:
+
+1.  LLM converts user intent into a validated, strongly-typed AnalyticsQuerySpec JSON.
+2.  The query executes deterministically in **Polars** or **DuckDB**.
+3.  Results are returned with raw underlying cell lineage and rendered visually via **Apache ECharts**.
+
+## Differentiator 5: Reusable User-Defined Workflows
+
+Users can string together multi-step processing operations (e.g., _Extract Financial Metrics -> Run Ratio Analysis -> Compare to Compliance Baseline_) into saved visual workflows. Workflows accept dynamic input arguments, carry explicit execution state parameters, and feature step-level error handling.
+
+## Differentiator 6: Provenance-Backed Knowledge Graph
+
+The system automatically generates a dynamic Knowledge Graph using relational triples (Subject -> Predicate -> Object). Edges are never arbitrary; every connection links back to underlying document passages using specific structural relations (mentions, supports, contradicts, derived_from, cites).
+
+# 8. User Journeys & End-to-End Scenarios
+
+## 8.1 End-to-End System Journey Diagram
+
+d
+flowchart TD
+A[Document Upload: PDF, XLSX, DOCX] --> B[Ingestion & Parsing Engine]
+B --> C[PyMuPDF / OCR / Polars Pipeline]
+C --> D[Generate Chunks & Dual Vector/Lexical Index]
+D --> E[Workspace Dashboard: Lightweight Overview]
+
+E --> F1[RAG Chat Interface]
+
+E --> F2[Data Studio & Analytics Engine]
+
+E --> F3[Cross-Document Matrix View]
+
+E --> F4[Knowledge Graph Exploration]
+
+E --> F5[Workflow Automation Runner]
+
+F1 --> G[LiteLLM / Vector + Lexical RRF Retrieval]
+
+F2 --> H[Polars / DuckDB Deterministic Calculations]
+
+F3 --> I[Multi-Doc Synthesis & Contradiction Detection]
+
+F4 --> J[PostgreSQL Edge/Node Graph Traversal]
+
+F5 --> K[Async Celery Step Execution Engine]
+
+G --> L[Evidence Inspection & Visual Bounding Box Verification]
+
+H --> L
+
+I --> L
+
+J --> L
+
+K --> L
+
+L --> M[Export Stage: PDF, Markdown, XLSX, JSON Specs]
+
+
+
+
+
+#### Diagram Explanation
+
+1. **Ingestion & Indexing:** Heterogeneous files are processed through specialized layout and table parsers, outputting dual vector/keyword indices.
+
+2. **Lightweight Workspace Overview:** Upon upload completion, users are presented with a lightweight, low-cost structural summary without forcing expensive LLM extraction passes.
+
+3. **Execution Tracks:** Users route their inquiry to specialized modules (RAG Chat, Data Studio, Matrix Compare, Graph, or Workflows).
+
+4. **Evidence & Verification Engine:** All output streams converge into the UI Evidence Inspector, which projects bounding box highlights directly over the native PDF visual canvas or spreadsheet cell grid.
+
+5. **Export:** Final validated findings are exported to formatted business artifacts.
+
+### 8.2 Detailed End-to-End Scenarios
+
+#### Scenario A: Research Paper Literature Synthesis
+
+1. Aarav uploads 12 PDF papers into workspace `Thesis-Literature-v1`.
+
+2. The ingestion pipeline generates hierarchical document blocks and indexes vector chunks (pgvector HNSW) alongside BM25 keyword indices.
+
+3. Aarav launches **Cross-Doc Compare**, selecting 4 key baseline papers and querying: *"Compare context window extension methods and reported latency trade-offs."*
+
+4. Synaptix executes hybrid retrieval, running Reciprocal Rank Fusion (RRF) over the sub-corpora.
+
+5. The UI presents a multi-column comparison table detailing structural methods, benchmark numbers, and explicit bounding-box citations for every claim.
+
+6. Aarav clicks a citation link; the UI split-pane viewer immediately jumps to Page 8 of the underlying paper, drawing a visual highlight over the exact benchmark table.
+
+#### Scenario B: Financial & Operational Data Analytics
+
+1. Meera uploads 3 quarterly financial spreadsheets (`Q1-Q3_Ops.xlsx`) and 1 regulatory policy compliance document (`Compliance_2026.pdf`).
+
+2. The spreadsheet parser loads tabular sheets into Polars DataFrames while preserving cell coordinates.
+
+3. Meera selects `Q2_Ops.xlsx` in **Data Studio** and requests: *"Calculate month-over-month growth rate for logistics expenditure and flag months exceeding the safety threshold."*
+
+4. Synaptix constructs an `AnalyticsQuerySpec` JSON targeting column `Logistics_Cost`. Polars computes the exact percentage shifts.
+
+5. Synaptix returns an interactive ECharts line plot accompanied by an audit table. Zero LLM text math was performed; numerical accuracy is guaranteed at 100%.
+
+#### Scenario C: Automated Vendor Compliance Workflow Execution
+
+1. Meera navigates to the **Workflows** module and selects the saved pipeline template: `Vendor Proposal Compliance Audit`.
+
+2. She passes 5 freshly received vendor proposal PDFs as input parameters.
+
+3. The Celery execution worker processes the pipeline steps asynchronously:
+
+* *Step 1:* Parse structural tables for pricing summaries.
+
+* *Step 2:* Execute Polars cross-table total cost aggregation.
+
+* *Step 3:* Extract compliance indemnity statements using strict RAG prompts.
+
+* *Step 4:* Check values against regulatory threshold parameters.
+
+4. The execution panel shows green progress indicators across all steps. Meera reviews the aggregated compliance report and exports the audit trace to Markdown.
+
+---
+
+## 9. Functional Scope & Non-Functional Requirements
+
+### 9.1 Summary of 16 Functional Capability Areas
+
+| Area | Module Name | Functional Capabilities |
+
+| :--- | :--- | :--- |
+
+| **01** | Workspace & File Management | Drag-and-drop ingestion, workspace organization, multi-file tagging, metadata inspection, soft deletion. |
+
+| **02** | Structural Parsing & OCR | Multi-column layout extraction, visual block ordering, Tesseract OCR fallback for scanned pages. |
+
+| **03** | Context-Aware Chunking | Heading-aware dynamic boundary chunking, preservation of table boundaries without line split cuts. |
+
+| **04** | Dual Vector & Lexical Indexing | Parallel generation of `text-embedding-3-small` vector embeddings and PostgreSQL `tsvector` BM25 tokens. |
+
+| **05** | Hybrid Retrieval Engine | Reciprocal Rank Fusion (RRF) combining vector top-k and BM25 top-k; optional cross-encoder reranking. |
+
+| **06** | Evidence-Grounded RAG Chat | Conversational inquiry with explicit page/paragraph citations, context-window sliding, stream responses. |
+
+| **07** | Structural Summaries | Rapid synthesis generation, multi-document executive brief synthesis, document outline trees. |
+
+| **08** | Advanced Table Extraction | Automated detection of borderless and bordered tables; preservation of row/column spanning relations. |
+
+| **09** | Data Studio & Analytics | Code-free deterministic statistical calculations via Polars/DuckDB; query spec construction. |
+
+| **10** | Interactive Visualizations | Automated rendering of line, bar, scatter, and pie charts via Apache ECharts based on calculated frames. |
+
+| **11** | Cross-Document Matrix | Grid-based cross-file comparative analysis, consensus vs. contradiction detection across variables. |
+
+| **12** | Knowledge Graph Visualizer | Cytoscape.js interactive node-edge graph view; filterable relationship types with direct citation links. |
+
+| **13** | Parametric Workflow Engine | Saved step sequences, dynamic step parameters, step status tracking, async background queue execution. |
+
+| **14** | Workspace Export Center | High-fidelity export of conversation threads, matrix views, and analytical charts to PDF, XLSX, and Markdown. |
+
+| **15** | Audit & Provenance Inspector | Deep-dive side-by-side split pane linking output statements directly to document bounding box highlights. |
+
+| **16** | System Telemetry & Feedback | In-line thumbs-up/down citation grading, latency logging, retrieval accuracy metric capture (`rag_eval_runs`). |
+
+### 9.2 Non-Functional Requirements (NFRs)
+
+
+
++------------------------------------------------------------------------------------+
+| NON-FUNCTIONAL REQUIREMENTS MATRIX |
++-------------------+-+--------------------------------------------------------------+
+| Metric Category | | SLA / Specification Target |
++-------------------+-+--------------------------------------------------------------+
+| Latency | | Chat TTFT < 2.5s | Vector Search < 350ms | Polars Exec < 100ms |
+| Throughput | | Processing Ingestion: < 30s per 20-page digital PDF |
+| Availability | | 99.5% Uptime target for API endpoints |
+| Security | | AES-256 at rest | TLS 1.3 in transit | Strict Tenant Isolation |
+| Accessibility | | WCAG 2.1 Level AA Compliant Interface |
++-------------------+-+--------------------------------------------------------------+
+
+
+
+* **Performance & Latency:** RAG conversational response Time-To-First-Token (TTFT) must be under 2.5 seconds. Vector search query execution must return within 350ms. Polars analytical query computations must complete within 100ms for datasets up to 100,000 rows. Ingestion latency must not exceed 30 seconds for standard 20-page digital PDFs.
+
+* **Security & Multi-Tenancy Privacy:** Absolute isolation across enterprise workspace boundaries using strict PostgreSQL Row-Level Security (`workspace_id`). No backend private API keys or database connection credentials shall ever leak to client bundles. System defenses must sanitize input contexts against dynamic prompt injection attacks.
+
+* **Scalability:** System architecture must support up to 50 concurrent active background ingestion tasks via Celery worker pools without impacting interactive RAG chat response latency.
+
+* **Accessibility & Usability:** Front-end web application must achieve WCAG 2.1 Level AA compliance, featuring keyboard navigation, screen-reader aria tags, and high-contrast UI mode settings.
+
+---
+
+## 10. Scope Discipline: MVP vs. Exhibition/Demo vs. Phase 2+
+
+To prevent scope creep, feature deployment is segregated across three distinct operational milestones:
+
+| Feature Dimension | MVP Stage (Core Core) | Exhibition / Demo Polish | Phase 2+ Production Expansion |
+
+| :--- | :--- | :--- | :--- |
+
+| **Supported File Inputs** | PDF (Digital/Scanned), XLSX, CSV, DOCX | PDF, XLSX, CSV, DOCX + Sample Datasets | PPTX, Scanned Images (Vision OCR), Audio Transcripts |
+
+| **Vector Engine** | PostgreSQL (`pgvector` HNSW) | `pgvector` with pre-built indices | Dedicated Vector DB (Qdrant Cluster) |
+
+| **LLM Orchestration** | LiteLLM -> Gemini 2.5 Flash / GPT-4o-mini | Dual-provider selector switch | Enterprise Self-Hosted vLLM / Ollama |
+
+| **Data Analytics** | Polars + DuckDB (`AnalyticsQuerySpec`) | Animated ECharts dashboards | Arbitrary Sandboxed Python REPL execution |
+
+| **Knowledge Graph** | Postgres CTE Adjacency Tables | Cytoscape.js visual graph | Neo4j Graph DB with Graph RAG Algorithms |
+
+| **User Collaboration** | Workspace Shared Read-Only Views | Demo Persona Quick-Switch | Real-time Co-editing (CRDTs / WebSockets) |
+
+| **Authentication** | Local JWT + Cookie Session | Pre-loaded Multi-role Auth | Enterprise SSO / SAML 2.0 / Okta Integration |
+
+### Explicitly Out-of-Scope for MVP:
+
+1. Real-time collaborative multi-user text editing (Google Docs style CRDTs).
+
+2. Unrestricted LLM code execution in dynamic Python environments (prevents arbitrary code execution vulnerabilities).
+
+3. Native Mobile Applications (iOS / Android native builds).
+
+4. Live web scraping and active internet search engine indexing.
+
+---
+
+## 11. Success Metrics & Measurable Acceptance Outcomes
+
+The success of the Synaptix platform is governed by strict quantitative acceptance benchmarks:
+
+
+
++-----------------------------------------------------------------------------------+
+| MEASURABLE ACCEPTANCE BENCHMARKS |
+| |
+| [>= 95%] Groundedness Rate ---> Zero tolerance for un-cited assertions |
+| [100%] Mathematical Accuracy ---> Polars/DuckDB deterministic verification |
+| [>= 98%] Ingestion Reliability ---> Successful parse across valid formats |
+| [<= 6.0s] End-to-End Latency ---> Complete RAG response generation (p95) |
++-----------------------------------------------------------------------------------+
+
+
+
+1. **Citation Groundedness Rate ($\ge 95\%$):** At least 95% of factual assertions emitted in RAG responses must map directly to an accurate, verifiable bounding box citation context.
+
+2. **Deterministic Chart & Math Accuracy ($100\%$):** 0% LLM mathematical hallucination. 100% of numerical outputs displayed in Data Studio visual charts must be derived from verified execution of `AnalyticsQuerySpec` over Polars/DuckDB engines.
+
+3. **Ingestion Reliability Rate ($\ge 98\%$):** Successfully parse, chunk, and index valid PDF, XLSX, CSV, and DOCX files without task failure or job crash.
+
+4. **End-to-End RAG Response Latency ($p95 \le 6.0s$):** 95% of complete conversational synthesis queries must finish streaming within 6 seconds.
+
+---
+
+## 12. Competitive Positioning
+
+Synaptix is intentionally positioned against mainstream general-purpose AI chat applications and search tools.
+
+| Capability Feature | Generic Chat (ChatGPT / Claude Web) | Document Notebooks (Google NotebookLM) | Deep Search (Perplexity Pro) | Synaptix Workspace Platform |
+
+| :--- | :--- | :--- | :--- | :--- |
+
+| **Layout & Table Parsing** | Basic plain-text extraction | Standard text chunking | Web-page text extraction | **Layout-aware visual block parsing & full cell grid recovery** |
+
+| **Citation Precision** | File-level or non-existent | Paragraph audio quotes | Web URL domain links | **Exact visual bounding box + Spreadsheet cell index** |
+
+| **Quantitative Data Computation** | Probabilistic text-generation math | Static text synthesis | External API summary | **100% Deterministic Engine (Polars / DuckDB / SciPy)** |
+
+| **Cross-Doc Analysis** | Manual prompt switching | Dynamic source checks | Multi-source summaries | **Structured comparison matrices & consensus detection** |
+
+| **Custom Workflows** | Ephemeral prompt history | Static notebook notes | Linear search history | **Saved, parametric, multi-step asynchronous workflows** |
+
+| **Knowledge Graph** | None | None | Basic entity connections | **Provenance-backed visual entity relationship graphs** |
+
+---
+
+## 13. Product Risks, Assumptions & Open Decisions
+
+### 13.1 Risk & Mitigation Matrix
+
+| Risk Event | Severity | Risk Impact | Proactive Mitigation Strategy |
+
+| :--- | :--- | :--- | :--- |
+
+| **Degraded OCR on Low-Quality Scans** | High | Misparsed characters lead to poor vector retrieval precision. | Implement pre-processing image enhancement filters (binarization, deskewing) prior to Tesseract OCR pass. |
+
+| **Prompt Injection via Uploaded PDFs** | Critical | Malicious text inside PDFs attempts to hijack system prompts. | Sanitize chunk context blocks; surround retrieved context in explicit isolation XML tags with system instruction boundaries. |
+
+| **LLM Provider API Rate Limits & Costs** | Medium | Large document ingestion spikes external LLM API costs. | Implement local batching, dynamic rate-limit throttles, semantic caching layers, and LiteLLM fallback routing. |
+
+| **Complex Table Structure Breakdown** | Medium | Borderless nested tables lose column association. | Combine PyMuPDF text positions with `pdfplumber` geometric line detection algorithms to reconstruct table cells accurately. |
+
+### 13.2 Consolidated List of Open Architectural Decisions
+
+The following architectural choices remain actively evaluated prior to final Phase 1 release lock:
+
+1. **DR-01 Hosting Target:** Vercel Managed Edge Deployment vs. Self-Hosted Docker Container running on cloud infrastructure (AWS ECS / Hetzner).
+
+2. **DR-04 Vector Database Scaling:** PostgreSQL `pgvector` (HNSW) for single-engine operational simplicity vs. dedicated vector database (Qdrant) for high-scale multi-million vector operations.
+
+3. **DR-08 Primary LLM Selection:** LiteLLM routed to **Gemini 2.5 Flash** vs **GPT-4o-mini** evaluated on cost per token, context window stability, and JSON schema adherence reliability.
+
+4. **DR-11 Authentication Layer:** Self-hosted custom FastAPI JWT HTTP-Only session cookies vs. managed identity service (Clerk / Auth0).
+
+

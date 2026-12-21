@@ -1,0 +1,8 @@
+# Alembic revisions live here.
+#
+# Phase 0 deliberately contains no revision files. Migration 001 creates the
+# DOC-06 relational schema and is a separate, approved task. Keeping this
+#
+# Generate the first revision with:
+#   cd backend
+#   alembic revision --autogenerate -m "001 initial schema"

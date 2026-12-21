@@ -1,0 +1,1347 @@
+Synaptix — Database & Data Model Specification
+
+Engineering-Grade Database Schema, Vector-Store Architecture, and Data Lifecycle Blueprint
+
+# 1. Document Metadata & Change Log
+
+## Document Metadata
+
+-   **Document ID:** DOC-06
+-   **Title:** Synaptix — Database & Data Model Specification
+-   **Version:** 1.0
+-   **Date:** 2026-12-02
+-   **Status:** Draft
+-   **Owner:** Lead Data & Database Architect
+
+## Change Log
+
+h>
+
+| Version | Date | Author / Role | Key Changes |
+| --- | --- | --- | --- |
+| 1.0 | 2026-12-02 | Lead Data & Database Architect | Initial baseline specification. Defines full relational schema, pgvector configuration, knowledge graph structure, RLS multi-tenancy, and deletion cascades. |
+
+# 2. Table of Contents
+
+-   [1. Document Metadata & Change Log](#1-document-metadata--change-log)
+-   [2. Table of Contents](#2-table-of-contents)
+-   [3. Data Architecture Principles & Storage Separation](#3-data-architecture-principles--storage-separation)
+-   [4. Entity Relationship Diagram (ERD)](#4-entity-relationship-diagram-erd)
+-   [5. Complete Table & Entity Definitions](#5-complete-table--entity-definitions)
+    -   [5.1 Identity & Tenancy](#51-identity--tenancy)
+    -   [5.2 Document Ingestion & Structure](#52-document-ingestion--structure)
+    -   [5.3 Parsed Content & Provenance](#53-parsed-content--provenance)
+    -   [5.4 Conversations & Grounded Citations](#54-conversations--grounded-citations)
+    -   [5.5 Analyses, Datasets & Charts](#55-analyses-datasets--charts)
+    -   [5.6 Workflows](#56-workflows)
+    -   [5.7 Knowledge Graph](#57-knowledge-graph)
+    -   [5.8 Governance & Quality](#58-governance--quality)
+-   [6. Primary/Foreign Keys, Indexes & Performance Tuning](#6-primaryforeign-keys-indexes--performance-tuning)
+-   [7. Tenant Isolation Strategy](#7-tenant-isolation-strategy)
+-   [8. Vector-Store & Document Provenance Schema](#8-vector-store--document-provenance-schema)
+-   [9. Data Lifecycle, Retention, Deletion Propagation & Re-Indexing](#9-data-lifecycle-retention-deletion-propagation--re-indexing)
+-   [10. Migration Strategy & Example Records](#10-migration-strategy--example-records)
+-   [11. Open Decisions & Assumptions](#11-open-decisions--assumptions)
+
+# 3. Data Architecture Principles & Storage Separation
+
+The Synaptix platform adheres to a strict dual-tier storage paradigm designed to optimize transaction latency, query execution cost, and vector retrieval speed while eliminating relational bloat.
+
+## PostgreSQL 16 + pgvector Core Engine
+
+PostgreSQL 16 serves as the single source of truth for all structured entity relationships, identity scopes, operational states, conversation threads, and analytical metadata. Semantic search capabilities are co-located directly within PostgreSQL via the pgvector extension (vector(1536) for OpenAI text-embedding-3-large or text-embedding-ada-002 compatibility per DR-08). Native full-text search is maintained via tsvector generated columns, enabling hybrid dense-sparse retrieval within a single transactional engine.
+
+## Binary Object Storage Tier (S3 / MinIO)
+
+PostgreSQL strict constraint: **NO binary BLOBs (bytea) are stored inside the database.** PostgreSQL standard columns store references via deterministic URI keys (storage_key) and cryptographic checksums (sha256_hash). The binary object store handles:
+
+-   Native source uploaded documents (PDF, DOCX, XLSX, CSV).
+-   OCR raw rendered page images (PNG/JPEG) generated during pipeline layout analysis.
+-   Structurally parsed, normalized tabular data exported as Apache Parquet (.parquet) files to facilitate fast downstream analytical queries.
+-   System-generated export artifacts (e.g., compiled PDF reports, chart image renderings).
+
++-----------------------------------------------------------------------------------+
+
+| SYNAPTIX DATA ARCHITECTURE |
+
++-----------------------------------------------------------------------------------+
+
+| |
+
+| +-----------------------------------------------------------------------------+ |
+
+| | PostgreSQL 16 Engine + pgvector | |
+
+| | | |
+
+| | +---------------------+ +----------------------+ +--------------------+ | |
+
+| | | Tenancy & Auth | | Operational Metadata | | Vector Embeddings | | |
+
+| | | - users | | - documents | | - document_chunks | | |
+
+| | | - workspaces | | - processing_jobs | | (vector(1536)) | | |
+
+| | | - memberships | | - extracted_tables | | - HNSW Index | | |
+
+| | +---------------------+ +----------------------+ +--------------------+ | |
+
+| | | |
+
+| | +---------------------+ +----------------------+ +--------------------+ | |
+
+| | | Knowledge Graph | | Analytics & Charts | | Full-Text Search | | |
+
+| | | - graph_nodes | | - analyses | | - search_tsv | | |
+
+| | | - graph_edges | | - datasets / charts | | - GIN Index | | |
+
+| | +---------------------+ +----------------------+ +--------------------+ | |
+
+| +-----------------------------------------------------------------------------+ |
+
+| | |
+
+| | References via storage_key + sha256 |
+
+| v |
+
+| +-----------------------------------------------------------------------------+ |
+
+| | Object Storage Tier (S3 / MinIO) | |
+
+| | | |
+
+| | +------------------+ +-------------------+ +--------------------------+ | |
+
+| | | Source Documents | | OCR Page Renderings| | Normalized Parquet Data | | |
+
+| | | (PDF, DOCX, XLSX)| | (PNG, JPEG) | | (.parquet files) | | |
+
+| | +------------------+ +-------------------+ +--------------------------+ | |
+
+| +-----------------------------------------------------------------------------+ |
+
++-----------------------------------------------------------------------------------+
+
+# 4. Entity Relationship Diagram (ERD)
+
+erDiagram
+
+users ||--o{ workspace_memberships : "has"
+
+workspaces ||--o{ workspace_memberships : "contains"
+
+workspaces ||--o{ documents : "owns"
+
+workspaces ||--o{ conversations : "hosts"
+
+workspaces ||--o{ workflows : "defines"
+
+workspaces ||--o{ graph_nodes : "scopes"
+
+workspaces ||--o{ audit_events : "logs"
+
+documents ||--o{ document_versions : "tracks"
+
+documents ||--o{ processing_jobs : "triggers"
+
+documents ||--o{ extracted_sections : "contains"
+
+documents ||--o{ extracted_tables : "contains"
+
+documents ||--o{ document_chunks : "yields"
+
+documents ||--o{ analyses : "analyzed_in"
+
+document_versions ||--o{ document_chunks : "generates"
+
+extracted_sections ||--o{ document_chunks : "parents"
+
+extracted_tables ||--o{ document_chunks : "parents"
+
+extracted_tables ||--o{ datasets : "materializes"
+
+conversations ||--o{ messages : "contains"
+
+messages ||--o{ citations : "references"
+
+messages ||--o{ feedback : "receives"
+
+documents ||--o{ citations : "cited_by"
+
+document_versions ||--o{ citations : "cited_version"
+
+document_chunks ||--o{ citations : "cited_chunk"
+
+datasets ||--o{ charts : "visualized_by"
+
+datasets ||--o{ extracted_tables : "sourced_from"
+
+workflows ||--o{ workflow_runs : "executes"
+
+workflow_runs ||--o{ workflow_step_runs : "contains"
+
+graph_nodes ||--o{ graph_edges : "source_of"
+
+graph_nodes ||--o{ graph_edges : "target_of"
+
+users ||--o{ audit_events : "initiates"
+
+users {
+
+uuid id PK
+
+string email UK
+
+string password_hash
+
+string full_name
+
+timestamp created_at
+
+}
+
+workspaces {
+
+uuid id PK
+
+string name
+
+string slug UK
+
+timestamp created_at
+
+}
+
+workspace_memberships {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid user_id FK
+
+string role
+
+}
+
+documents {
+
+uuid id PK
+
+uuid workspace_id FK
+
+string title
+
+timestamp deleted_at
+
+}
+
+document_versions {
+
+uuid id PK
+
+uuid document_id FK
+
+integer version_number
+
+string sha256_hash
+
+string storage_key
+
+string mime_type
+
+integer byte_size
+
+}
+
+processing_jobs {
+
+uuid id PK
+
+uuid document_id FK
+
+string job_type
+
+string status
+
+string idempotency_key UK
+
+}
+
+extracted_sections {
+
+uuid id PK
+
+uuid document_id FK
+
+integer heading_level
+
+string title
+
+integer page_start
+
+}
+
+extracted_tables {
+
+uuid id PK
+
+uuid document_id FK
+
+integer page_number
+
+string parquet_storage_key
+
+integer row_count
+
+}
+
+document_chunks {
+
+uuid id PK
+
+uuid document_id FK
+
+uuid version_id FK
+
+uuid section_id FK
+
+uuid table_id FK
+
+vector embedding
+
+tsvector search_tsv
+
+}
+
+conversations {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid user_id FK
+
+string title
+
+}
+
+messages {
+
+uuid id PK
+
+uuid conversation_id FK
+
+string role
+
+text content
+
+}
+
+citations {
+
+uuid id PK
+
+uuid message_id FK
+
+uuid document_id FK
+
+uuid chunk_id FK
+
+}
+
+analyses {
+
+uuid id PK
+
+uuid workspace_id FK
+
+string analysis_type
+
+jsonb input_doc_ids
+
+jsonb result_json
+
+}
+
+datasets {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid source_doc_id FK
+
+uuid source_table_id FK
+
+string parquet_storage_key
+
+}
+
+charts {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid dataset_id FK
+
+string chart_type
+
+jsonb echarts_config_json
+
+}
+
+workflows {
+
+uuid id PK
+
+uuid workspace_id FK
+
+string name
+
+integer version
+
+}
+
+workflow_runs {
+
+uuid id PK
+
+uuid workflow_id FK
+
+string status
+
+}
+
+workflow_step_runs {
+
+uuid id PK
+
+uuid run_id FK
+
+string step_id
+
+string status
+
+}
+
+graph_nodes {
+
+uuid id PK
+
+uuid workspace_id FK
+
+string node_type
+
+string canonical_key
+
+}
+
+graph_edges {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid source_node_id FK
+
+uuid target_node_id FK
+
+string relationship_type
+
+}
+
+feedback {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid message_id FK
+
+integer rating
+
+}
+
+audit_events {
+
+uuid id PK
+
+uuid workspace_id FK
+
+uuid actor_user_id FK
+
+string event_type
+
+}
+
+## Core Cardinality & Ownership Paths
+
+-   **Tenancy Isolation Root:** workspaces is the top-level boundary. users join workspaces via workspace_memberships. All operational data (documents, conversations, analyses, datasets, charts, workflows, graph_nodes, graph_edges, audit_events) carry a direct, indexed workspace_id FK.
+-   **Document Ownership Tree:** A document owns $1 \dots N$ document_versions. Ingestion processing yields sub-entities tied directly to both the parent document_id and specific version_id. Structural entities (extracted_sections, extracted_tables) form child trees. document_chunks sit at the bottom of the content processing hierarchy, linking optionally back to parent sections or tables.
+-   **Citation Traceability Chain:** A conversation owns $1 \dots N$ messages. Each message (where role = 'assistant') owns $0 \dots N$ citations. A citation maintains immutable pointers to document_id, version_id, and chunk_id, alongside structural coordinates (page_number, bounding boxes, byte ranges), fulfilling strict provenance requirements (DR-04, DR-05).
+
+# 5. Complete Table & Entity Definitions
+
+## 5.1 Identity & Tenancy
+
+### Table: users
+
+Stores user profile credentials, global flags, and account lifecycle timestamps.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique user identifier |
+| email | VARCHAR(255) | No | UNIQUE, NOT NULL | User email address (login identity) |
+| password_hash | VARCHAR(255) | No | NOT NULL | Argon2id / bcrypt password hash |
+| full_name | VARCHAR(255) | No | NOT NULL | Full legal or display name |
+| is_active | BOOLEAN | No | Default: true | Indicates if the account is active |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Record creation timestamp |
+| updated_at | TIMESTAMPTZ | No | Default: NOW() | Record last update timestamp |
+
+-   **Indexes:**
+    -   idx_users_email ON users(email) (B-Tree, Unique)
+
+### Table: workspaces
+
+Represents isolated tenant boundaries.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique workspace identifier |
+| name | VARCHAR(255) | No | NOT NULL | Workspace display name |
+| slug | VARCHAR(100) | No | UNIQUE, NOT NULL | URL-friendly unique identifier |
+| settings_json | JSONB | No | Default: '{}'::jsonb | Workspace-specific configurations |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Workspace creation timestamp |
+| updated_at | TIMESTAMPTZ | No | Default: NOW() | Workspace last update timestamp |
+
+-   **Indexes:**
+    -   idx_workspaces_slug ON workspaces(slug) (B-Tree, Unique)
+
+### Table: workspace_memberships
+
+Maps users to workspaces with fine-grained RBAC roles.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique membership identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| user_id | UUID | No | FK -> users(id) ON DELETE CASCADE | Associated user |
+| role | VARCHAR(32) | No | CHECK (role IN ('owner', 'editor', 'viewer')) | RBAC access role |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Membership grant timestamp |
+
+-   **Indexes:**
+    -   uk_workspace_user ON workspace_memberships(workspace_id, user_id) (B-Tree, Unique)
+    -   idx_ws_memberships_user ON workspace_memberships(user_id) (B-Tree)
+
+## 5.2 Document Ingestion & Structure
+
+### Table: documents
+
+Top-level metadata entity representing a logical document in a workspace.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique document identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| title | VARCHAR(512) | No | NOT NULL | Document title / filename |
+| description | TEXT | Yes | — | Optional user summary |
+| tags | TEXT[] | Yes | Default: '{}' | Categorization tags |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Initial upload timestamp |
+| updated_at | TIMESTAMPTZ | No | Default: NOW() | Metadata last update timestamp |
+| deleted_at | TIMESTAMPTZ | Yes | — | Soft-delete timestamp |
+
+-   **Indexes:**
+    -   idx_docs_ws_created ON documents(workspace_id, created_at DESC) WHERE deleted_at IS NULL
+    -   idx_docs_ws_deleted ON documents(workspace_id, deleted_at)
+
+### Table: document_versions
+
+Tracks concrete physical files, byte hashes, and parsing execution state per document iteration.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique version identifier |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Parent document binding |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| version_number | INTEGER | No | NOT NULL | Monotonic version counter |
+| sha256_hash | VARCHAR(64) | No | NOT NULL | Cryptographic byte hash |
+| storage_key | VARCHAR(1024) | No | NOT NULL | S3 / MinIO object key |
+| mime_type | VARCHAR(128) | No | NOT NULL | Input file MIME type |
+| byte_size | BIGINT | No | NOT NULL | File byte size |
+| page_count | INTEGER | Yes | — | Total document page count |
+| parse_status | VARCHAR(32) | No | CHECK (parse_status IN ('pending', 'processing', 'completed', 'failed')) | Current ingestion status |
+| ocr_used | BOOLEAN | No | Default: false | Indicates if OCR was applied |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Version creation timestamp |
+
+-   **Indexes:**
+    -   uk_doc_version ON document_versions(document_id, version_number) (B-Tree, Unique)
+    -   idx_doc_vers_hash ON document_versions(sha256_hash) (B-Tree)
+
+### Table: processing_jobs
+
+Asynchronous task execution queue tracking Celery ingestion jobs.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique processing job ID |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Parent document binding |
+| version_id | UUID | No | FK -> document_versions(id) ON DELETE CASCADE | Associated document version |
+| job_type | VARCHAR(64) | No | NOT NULL | Stage: parse_ocr, chunk_embed, graph_extract |
+| status | VARCHAR(32) | No | CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'retrying')) | Execution state |
+| progress_pct | NUMERIC(5,2) | No | Default: 0.00 | Job completion percentage |
+| idempotency_key | VARCHAR(255) | No | NOT NULL | Prevents duplicate processing |
+| attempt_count | INTEGER | No | Default: 0 | Execution retry count |
+| error_code | VARCHAR(64) | Yes | — | Standardized failure code |
+| error_detail | TEXT | Yes | — | Stack trace or exception details |
+| celery_task_id | VARCHAR(255) | Yes | — | External Celery task UUID |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Job submission time |
+| updated_at | TIMESTAMPTZ | No | Default: NOW() | Job state update time |
+
+-   **Indexes:**
+    -   uk_ws_idempotency ON processing_jobs(workspace_id, idempotency_key) (B-Tree, Unique)
+    -   idx_proc_jobs_status ON processing_jobs(status, created_at)
+
+## 5.3 Parsed Content & Provenance
+
+### Table: extracted_sections
+
+Logical structural outline extracted from documents.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique section identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Associated document |
+| version_id | UUID | No | FK -> document_versions(id) ON DELETE CASCADE | Associated version |
+| parent_section_id | UUID | Yes | FK -> extracted_sections(id) ON DELETE SET NULL | Hierarchical parent section |
+| heading_level | INTEGER | No | NOT NULL | H1-H6 structural depth |
+| title | TEXT | No | NOT NULL | Section heading title text |
+| page_start | INTEGER | No | NOT NULL | Starting page number |
+| page_end | INTEGER | No | NOT NULL | Ending page number |
+| section_order | INTEGER | No | NOT NULL | Monotonic index within document |
+
+-   **Indexes:**
+    -   idx_sections_doc ON extracted_sections(document_id, version_id, section_order)
+
+### Table: extracted_tables
+
+Structured tables detected and extracted during layout analysis.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique table identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Associated document |
+| version_id | UUID | No | FK -> document_versions(id) ON DELETE CASCADE | Associated version |
+| page_number | INTEGER | No | NOT NULL | Page index of table appearance |
+| table_index | INTEGER | No | NOT NULL | Table sequence number on page |
+| caption | TEXT | Yes | — | Table header/caption string |
+| headers_json | JSONB | No | Default: '[]'::jsonb | Extracted column headers |
+| preview_rows_json | JSONB | No | Default: '[]'::jsonb | First N rows for inline display |
+| parquet_storage_key | VARCHAR(1024) | No | NOT NULL | S3 path to full Parquet table |
+| row_count | INTEGER | No | NOT NULL | Total table row count |
+| col_count | INTEGER | No | NOT NULL | Total table column count |
+
+-   **Indexes:**
+    -   idx_tables_doc ON extracted_tables(document_id, version_id)
+
+### Table: document_chunks
+
+Granular text segments containing vector embeddings and lexical search vectors for semantic retrieval.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique chunk identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Associated document |
+| version_id | UUID | No | FK -> document_versions(id) ON DELETE CASCADE | Associated version |
+| section_id | UUID | Yes | FK -> extracted_sections(id) ON DELETE SET NULL | Parent structural section |
+| table_id | UUID | Yes | FK -> extracted_tables(id) ON DELETE SET NULL | Source extracted table |
+| chunk_index | INTEGER | No | NOT NULL | Sequence number within document |
+| content_text | TEXT | No | NOT NULL | Raw chunk text payload |
+| token_count | INTEGER | No | NOT NULL | Exact token count (tiktoken) |
+| page_number | INTEGER | No | NOT NULL | Source page number |
+| char_start | INTEGER | No | NOT NULL | Starting character offset in version |
+| char_end | INTEGER | No | NOT NULL | Ending character offset in version |
+| bbox_json | JSONB | Yes | — | Page spatial coordinates [x0,y0,x1,y1] |
+| embedding | vector(1536) | No | NOT NULL | Dense vector representation (pgvector) |
+| search_tsv | tsvector | No | GENERATED ALWAYS AS (to_tsvector('english', content_text)) STORED | Lexical full-text vector |
+| embedding_model | VARCHAR(64) | No | NOT NULL | Model used (e.g., text-embedding-3-large) |
+| chunking_strategy_version | VARCHAR(32) | No | NOT NULL | Semantic partition rule version |
+
+-   **Indexes:**
+    -   idx_chunks_embedding ON document_chunks USING hnsw (embedding vector_cosine_ops) WITH (m=16, ef_construction=64)
+    -   idx_chunks_search_tsv ON document_chunks USING gin (search_tsv)
+    -   idx_chunks_ws_doc ON document_chunks(workspace_id, document_id)
+
+## 5.4 Conversations & Grounded Citations
+
+### Table: conversations
+
+Chat sessions grouping user prompts and assistant outputs.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique conversation identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| user_id | UUID | No | FK -> users(id) ON DELETE CASCADE | Owner user |
+| title | VARCHAR(255) | No | Default: 'New Conversation' | Conversation title |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Session initialization time |
+| updated_at | TIMESTAMPTZ | No | Default: NOW() | Last message timestamp |
+
+-   **Indexes:**
+    -   idx_conversations_ws_user ON conversations(workspace_id, user_id, updated_at DESC)
+
+### Table: messages
+
+Individual dialogue entries within a conversation.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique message identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| conversation_id | UUID | No | FK -> conversations(id) ON DELETE CASCADE | Parent conversation thread |
+| role | VARCHAR(16) | No | CHECK (role IN ('system', 'user', 'assistant')) | Message role |
+| content | TEXT | No | NOT NULL | Message text content |
+| model_used | VARCHAR(64) | Yes | — | Model invoked (for assistant role) |
+| token_usage_json | JSONB | Yes | — | Token count details {prompt, completion, total} |
+| confidence_label | VARCHAR(32) | Yes | — | Faithfulness classification (high, medium, low) |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Message submission time |
+
+-   **Indexes:**
+    -   idx_messages_conv ON messages(conversation_id, created_at ASC)
+
+### Table: citations
+
+Immutable provenance links mapping assistant assertions back to specific document source locations.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique citation identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| message_id | UUID | No | FK -> messages(id) ON DELETE CASCADE | Originating assistant message |
+| document_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Source document reference |
+| version_id | UUID | No | FK -> document_versions(id) ON DELETE CASCADE | Exact source version reference |
+| chunk_id | UUID | Yes | FK -> document_chunks(id) ON DELETE SET NULL | Source text chunk |
+| table_id | UUID | Yes | FK -> extracted_tables(id) ON DELETE SET NULL | Source extracted table |
+| page_number | INTEGER | No | NOT NULL | Source page number |
+| section_title | TEXT | Yes | — | Section title contextual heading |
+| char_start | INTEGER | No | NOT NULL | Start character index in document version |
+| char_end | INTEGER | No | NOT NULL | End character index in document version |
+| quoted_snippet | TEXT | No | NOT NULL | Exact grounding snippet text |
+| claim_type | VARCHAR(64) | No | NOT NULL | Type: direct_quote, paraphrase, table_value |
+| verification_status | VARCHAR(32) | No | Default: 'verified' | Provenance state (verified, flagged) |
+
+-   **Indexes:**
+    -   idx_citations_msg ON citations(message_id)
+    -   idx_citations_doc ON citations(document_id, version_id)
+
+## 5.5 Analyses, Datasets & Charts
+
+### Table: analyses
+
+Higher-level asynchronous processing results (summaries, comparison matrices, structured extractions).
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique analysis identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| analysis_type | VARCHAR(64) | No | CHECK (analysis_type IN ('summary', 'extraction', 'comparison')) | Type of analytical processing |
+| input_doc_ids | JSONB | No | NOT NULL | Array of source document UUIDs |
+| result_json | JSONB | Yes | — | Structured output payload |
+| status | VARCHAR(32) | No | Default: 'pending' | Processing status (pending, completed, failed) |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Analysis execution start time |
+
+-   **Indexes:**
+    -   idx_analyses_ws ON analyses(workspace_id, analysis_type)
+
+### Table: datasets
+
+Materialized tabular collections extracted from single or multiple documents.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique dataset identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| source_doc_id | UUID | No | FK -> documents(id) ON DELETE CASCADE | Originating document |
+| source_table_id | UUID | Yes | FK -> extracted_tables(id) ON DELETE SET NULL | Originating table entity |
+| schema_json | JSONB | No | NOT NULL | Column typing dynamic schema |
+| unit_metadata_json | JSONB | No | Default: '{}'::jsonb | Inferred metric units per column |
+| cleaning_audit_json | JSONB | No | Default: '[]'::jsonb | Transformation audit trail |
+| parquet_storage_key | VARCHAR(1024) | No | NOT NULL | S3 path to clean Parquet file |
+| row_count | INTEGER | No | NOT NULL | Dataset total row count |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Dataset creation timestamp |
+
+-   **Indexes:**
+    -   idx_datasets_ws_doc ON datasets(workspace_id, source_doc_id)
+
+### Table: charts
+
+Visualization configurations bound to normalized datasets.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique chart identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| dataset_id | UUID | No | FK -> datasets(id) ON DELETE CASCADE | Source dataset reference |
+| chart_type | VARCHAR(64) | No | NOT NULL | Type: bar, line, scatter, waterfall |
+| query_spec_json | JSONB | No | NOT NULL | Aggregation query specification |
+| echarts_config_json | JSONB | No | NOT NULL | Full Apache ECharts rendering spec |
+| lineage_json | JSONB | No | NOT NULL | Full extraction provenance metadata |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Chart creation timestamp |
+
+-   **Indexes:**
+    -   idx_charts_dataset ON charts(dataset_id)
+
+## 5.6 Workflows
+
+### Table: workflows
+
+Declarative pipeline definitions for multi-step document extraction and processing.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique workflow identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| name | VARCHAR(255) | No | NOT NULL | Workflow template name |
+| version | INTEGER | No | Default: 1 | Monotonic version number |
+| definition_json | JSONB | No | NOT NULL | DAG step sequence definition |
+| input_schema_json | JSONB | No | NOT NULL | JSON schema for workflow parameters |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Schema registration time |
+
+-   **Indexes:**
+    -   uk_ws_workflow_ver ON workflows(workspace_id, name, version) (B-Tree, Unique)
+
+### Table: workflow_runs
+
+Execution instances of registered workflows.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique run identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| workflow_id | UUID | No | FK -> workflows(id) ON DELETE CASCADE | Executed workflow definition |
+| workflow_version | INTEGER | No | NOT NULL | Snapshot of execution version |
+| status | VARCHAR(32) | No | CHECK (status IN ('pending', 'running', 'completed', 'failed')) | Execution status |
+| inputs_json | JSONB | No | Default: '{}'::jsonb | Execution input variables |
+| outputs_json | JSONB | Yes | — | Final workflow execution results |
+| started_at | TIMESTAMPTZ | No | Default: NOW() | Execution start timestamp |
+| completed_at | TIMESTAMPTZ | Yes | — | Execution end timestamp |
+
+-   **Indexes:**
+    -   idx_wf_runs_wf ON workflow_runs(workflow_id, status)
+
+### Table: workflow_step_runs
+
+Granular step-level execution records within a workflow run.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique step run identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| run_id | UUID | No | FK -> workflow_runs(id) ON DELETE CASCADE | Parent workflow execution run |
+| step_id | VARCHAR(128) | No | NOT NULL | DAG node step key |
+| step_order | INTEGER | No | NOT NULL | Execution sequence index |
+| status | VARCHAR(32) | No | CHECK (status IN ('pending', 'running', 'completed', 'failed')) | Execution state |
+| output_json | JSONB | Yes | — | Step-specific execution output |
+| error_detail | TEXT | Yes | — | Failure stack trace if step failed |
+
+-   **Indexes:**
+    -   uk_run_step ON workflow_step_runs(run_id, step_id) (B-Tree, Unique)
+
+## 5.7 Knowledge Graph
+
+### Table: graph_nodes
+
+Entities, concepts, claims, and documents forming the domain knowledge graph.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique graph node identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| node_type | VARCHAR(64) | No | CHECK (node_type IN ('document', 'concept', 'entity', 'claim', 'dataset')) | Graph node categorization |
+| label | VARCHAR(255) | No | NOT NULL | Display title / name |
+| canonical_key | VARCHAR(512) | No | NOT NULL | Normalised key for deduplication |
+| properties_json | JSONB | No | Default: '{}'::jsonb | Domain attributes and metadata |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Node creation timestamp |
+
+-   **Indexes:**
+    -   uk_ws_canonical_node ON graph_nodes(workspace_id, node_type, canonical_key) (B-Tree, Unique)
+
+### Table: graph_edges
+
+Typed relationships connecting knowledge graph nodes.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique edge identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| source_node_id | UUID | No | FK -> graph_nodes(id) ON DELETE CASCADE | Originating graph node |
+| target_node_id | UUID | No | FK -> graph_nodes(id) ON DELETE CASCADE | Target graph node |
+| relationship_type | VARCHAR(64) | No | CHECK (relationship_type IN ('mentions', 'supports', 'contradicts', 'derived_from', 'cites', 'related_to')) | Semantic edge relation |
+| confidence | NUMERIC(4,3) | No | CHECK (confidence >= 0.0 AND confidence <= 1.0) | Model extraction confidence score |
+| source_doc_id | UUID | Yes | FK -> documents(id) ON DELETE CASCADE | Direct document evidence reference |
+| source_chunk_id | UUID | Yes | FK -> document_chunks(id) ON DELETE CASCADE | Direct chunk evidence reference |
+| page_number | INTEGER | Yes | — | Exact evidence page number |
+| evidence_snippet | TEXT | Yes | — | Textual proof snippet supporting relationship |
+
+-   **Indexes:**
+    -   idx_edges_nodes ON graph_edges(source_node_id, target_node_id)
+    -   idx_edges_ws_rel ON graph_edges(workspace_id, relationship_type)
+
+## 5.8 Governance & Quality
+
+### Table: feedback
+
+User quality evaluations captured on message answers or structured analyses.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique feedback record ID |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| user_id | UUID | No | FK -> users(id) ON DELETE CASCADE | Rating user identifier |
+| message_id | UUID | Yes | FK -> messages(id) ON DELETE CASCADE | Target chat message |
+| analysis_id | UUID | Yes | FK -> analyses(id) ON DELETE CASCADE | Target analysis output |
+| rating | INTEGER | No | CHECK (rating IN (-1, 1)) | Upvote (+1) or Downvote (-1) |
+| issue_category | VARCHAR(64) | Yes | — | hallucinated, bad_citation, incomplete |
+| comment | TEXT | Yes | — | Free-text feedback commentary |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Feedback submission time |
+
+-   **Indexes:**
+    -   idx_feedback_target ON feedback(message_id, analysis_id)
+
+### Table: audit_events
+
+Immutable security compliance log tracking system activities.
+
+h>
+
+| Column Name | Type | Nullable | Constraints / FK | Description |
+| --- | --- | --- | --- | --- |
+| id | UUID | No | PRIMARY KEY, Default: gen_random_uuid() | Unique audit record identifier |
+| workspace_id | UUID | No | FK -> workspaces(id) ON DELETE CASCADE | Tenant workspace binding |
+| actor_user_id | UUID | Yes | FK -> users(id) ON DELETE SET NULL | Performing user ID |
+| event_type | VARCHAR(128) | No | NOT NULL | System event name |
+| resource_type | VARCHAR(64) | No | NOT NULL | Resource category (document, workspace) |
+| resource_id | UUID | No | NOT NULL | Resource UUID |
+| metadata_json | JSONB | No | Default: '{}'::jsonb | Contextual event parameters |
+| ip_address | INET | Yes | — | Originating client IP address |
+| created_at | TIMESTAMPTZ | No | Default: NOW() | Event logged timestamp |
+
+-   **Indexes:**
+    -   idx_audit_ws_created ON audit_events(workspace_id, created_at DESC)
+    -   idx_audit_resource ON audit_events(resource_type, resource_id)
+
+# 6. Primary/Foreign Keys, Indexes & Performance Tuning
+
+To satisfy the sub-100ms vector retrieval target and support multi-tenant query patterns at scale, the database employs performance optimization strategies across index selections and schema configurations.
+
+## Vector Search Index Tuning (HNSW)
+
+The document_chunks.embedding column uses a Hierarchical Navigable Small World (HNSW) graph index tailored for high-dimensional cosine distance searches (vector_cosine_ops per DR-08).
+
+CREATE INDEX idx_chunks_embedding
+
+ON document_chunks
+
+USING hnsw (embedding vector_cosine_ops)
+
+WITH (m = 16, ef_construction = 64);
+
+
+
+-   m = 16: Controls the maximum number of bi-directional links per node in the graph. 16 provides an optimal balance between vector search precision and index RAM requirements.
+-   ef_construction = 64: Controls the recall vs. build-time tradeoff during index construction. A value of 64 ensures high recall (>95%) while maintaining acceptable ingestion speeds.
+
+## Lexical Full-Text Search (GIN Index)
+
+Hybrid search executes lexical filtering via PostgreSQL's native text search engine co-located on document_chunks.
+
+CREATE INDEX idx_chunks_search_tsv
+
+ON document_chunks
+
+USING gin (search_tsv);
+
+## Composite Operational Indexes
+
+To prevent full table scans when rendering workspace document lists, job status tables, or chat threads, key tables feature composite B-Tree indexes aligned with access patterns:
+
+-- Fast workspace document listings filtering out soft-deleted items
+
+CREATE INDEX idx_docs_ws_created
+
+ON documents (workspace_id, created_at DESC)
+
+WHERE deleted_at IS NULL;
+
+-- High-throughput Celery worker job polling
+
+CREATE INDEX idx_proc_jobs_status
+
+ON processing_jobs (status, created_at);
+
+-- Multi-tenant workspace conversation navigation
+
+CREATE INDEX idx_conversations_ws_user
+
+ON conversations (workspace_id, user_id, updated_at DESC);
+
+# 7. Tenant Isolation Strategy
+
+Data partitioning and workspace isolation operate using a defense-in-depth model combining application-layer scoping with database-enforced Row-Level Security (RLS).
+
+## Application Layer Enforcement
+
+Every repository class and ORM method **must** include workspace_id in its query predicates. Queries missing an explicit workspace_id scope fail static analysis checks during CI/CD.
+
+# Application Repository Pattern Example (SQLAlchemy)
+
+async def get_document_by_id(db: AsyncSession, workspace_id: UUID, document_id: UUID) -> Document | None:
+
+stmt = select(Document).where(
+
+Document.workspace_id == workspace_id,
+
+Document.id == document_id,
+
+Document.deleted_at.is_(None)
+
+)
+
+result = await db.execute(stmt)
+
+return result.scalar_one_or_none()
+
+## PostgreSQL Row-Level Security (RLS) Policies
+
+To protect against application bugs or cross-tenant leaks, Row-Level Security policies are applied directly at the database level. Connections set a session configuration variable (app.current_workspace_id) upon acquiring a transaction lock.
+
+-- Enable Row Level Security on Workspace Scoped Tables
+
+ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE document_chunks ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE graph_nodes ENABLE ROW LEVEL SECURITY;
+
+-- Dynamic Workspace Scoping Policy Template
+
+CREATE POLICY workspace_isolation ON documents
+
+FOR ALL
+
+USING (workspace_id = current_setting('app.current_workspace_id', true)::uuid);
+
+CREATE POLICY workspace_isolation ON document_chunks
+
+FOR ALL
+
+USING (workspace_id = current_setting('app.current_workspace_id', true)::uuid);
+
+CREATE POLICY workspace_isolation ON conversations
+
+FOR ALL
+
+USING (workspace_id = current_setting('app.current_workspace_id', true)::uuid);
+
+CREATE POLICY workspace_isolation ON graph_nodes
+
+FOR ALL
+
+USING (workspace_id = current_setting('app.current_workspace_id', true)::uuid);
+
+# 8. Vector-Store & Document Provenance Schema
+
+To ensure consistency across RAG generation pipelines, ground-truth auditing, and interactive UI visual highlights, a standardized JSON provenance schema is enforced across all downstream artifacts (citations, datasets, charts, graph_edges).
+
+{
+
+"$schema": "https://json-schema.org/draft/2020-12/schema",
+
+"title": "SynaptixProvenanceContract",
+
+"type": "object",
+
+"required": [
+
+"workspace_id",
+
+"document_id",
+
+"version_id",
+
+"page_number",
+
+"char_offsets",
+
+"bounding_box"
+
+],
+
+"properties": {
+
+"workspace_id": {
+
+"type": "string",
+
+"format": "uuid",
+
+"description": "Tenant owner workspace UUID"
+
+},
+
+"document_id": {
+
+"type": "string",
+
+"format": "uuid",
+
+"description": "Source document UUID"
+
+},
+
+"version_id": {
+
+"type": "string",
+
+"format": "uuid",
+
+"description": "Exact document version UUID"
+
+},
+
+"chunk_id": {
+
+"type": ["string", "null"],
+
+"format": "uuid",
+
+"description": "Source text chunk UUID if derived from vector chunk"
+
+},
+
+"table_id": {
+
+"type": ["string", "null"],
+
+"format": "uuid",
+
+"description": "Source extracted table UUID if derived from dynamic table"
+
+},
+
+"page_number": {
+
+"type": "integer",
+
+"minimum": 1,
+
+"description": "1-based document page index"
+
+},
+
+"char_offsets": {
+
+"type": "object",
+
+"required": ["start", "end"],
+
+"properties": {
+
+"start": { "type": "integer", "minimum": 0 },
+
+"end": { "type": "integer", "minimum": 0 }
+
+}
+
+},
+
+"bounding_box": {
+
+"type": "object",
+
+"required": ["x0", "y0", "x1", "y1"],
+
+"properties": {
+
+"x0": { "type": "number" },
+
+"y0": { "type": "number" },
+
+"x1": { "type": "number" },
+
+"y1": { "type": "number" }
+
+},
+
+"description": "Normalized page coordinates [0.0 - 1.0]"
+
+},
+
+"section_hierarchy": {
+
+"type": "array",
+
+"items": { "type": "string" },
+
+"description": "Breadcrumb list of parent headers leading to this node"
+
+}
+
+}
+
+}
+
+# 9. Data Lifecycle, Retention, Deletion Propagation & Re-Indexing
+
+## Deletion State Machine & Garbage Collection Pipeline
+
+Document deletion follows a two-stage process (Soft Delete followed by Async Hard Purge) to ensure quick UI response times while guaranteeing complete data erasure across DB and S3.
+
+[User Action: Delete Document]
+
+|
+
+v
+
++------------------------------------------+
+
+| Step 1: Soft Delete (Synchronous API) |
+
+| - SET documents.deleted_at = NOW() |
+
+| - Instantly filtered out from API/UI |
+
++------------------------------------------+
+
+|
+
+v
+
++------------------------------------------+
+
+| Step 2: Async Garbage Collector Worker |
+
+| (Celery Task: purge_deleted_document) |
+
++------------------------------------------+
+
+|
+
++---> 1. Delete DB Chunks (document_chunks)
+
++---> 2. Delete Extracted Tables (extracted_tables)
+
++---> 3. Delete Extracted Sections (extracted_sections)
+
++---> 4. Prune Knowledge Graph (graph_edges & orphaned graph_nodes)
+
++---> 5. Invalidate Cached Analyses & Datasets
+
++---> 6. Delete Object Storage Binaries (S3/MinIO objects via keys)
+
++---> 7. Hard Delete Document Record (DELETE FROM documents)
+
+|
+
+v
+
++------------------------------------------+
+
+| Step 3: Audit Event Logging |
+
+| - INSERT INTO audit_events |
+
+| (event_type = 'document.purged') |
+
++------------------------------------------+
+
+## Async Re-Indexing Flow
+
+When embedding models are updated (e.g., upgrading text-embedding-3-small to text-embedding-3-large) or chunking strategies are updated (chunking_strategy_version bumped from v1.1 to v2.0):
+
+1.  **State Reservation:** Register a new index migration batch in processing_jobs.
+2.  **Side-by-Side Ingestion:** Celery workers process active document_versions, generating new records in document_chunks marked with the updated chunking_strategy_version and embedding_model. Existing vectors continue serving production traffic.
+3.  **Atomic Pointer Cutover:** Once full re-indexing of the workspace is validated, the active embedding_model system configuration flag is updated.
+4.  **Garbage Collection:** A cleanup task purges obsolete chunks matching superseded chunking_strategy_version parameters.
+
+# 10. Migration Strategy & Example Records
+
+## Database Migration Workflow (Alembic)
+
+-   **Zero-Downtime Index Additions:** All index creations on production tables must use PostgreSQL's CONCURRENTLY modifier to avoid write locks on active tables (op.create_index(..., postgresql_concurrently=True)).
+-   **Expand-and-Contract Pattern:** Schema alterations (e.g., column renames or structural type changes) execute across separate deployments:
+    1.  _Expand:_ Add new column/table alongside existing structure; write to both.
+    2.  _Migrate:_ Backfill historical data via background workers.
+    3.  _Contract:_ Deprecate and drop legacy structure after client code cutover.
+
+## Realistic Example Database Records
+
+### 1. Example Record: document_chunks
+
+n
+{
+"id": "7f9a12c8-8921-4f32-9c10-2e4a682b1001",
+"workspace_id": "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+"document_id": "4e12d4a5-6789-4bc3-a123-ef8901234567",
+"version_id": "9b123456-789a-bcde-f012-3456789abcde",
+"section_id": "c0123456-789a-bcde-f012-3456789abcde",
+"table_id": null,
+"chunk_index": 14,
+"content_text": "The Q3 2025 financial results show a 14.2% year-over-year increase in recurring enterprise revenue, driven primarily by expansion within healthcare accounts.",
+"token_count": 27,
+"page_number": 4,
+"char_start": 3410,
+"char_end": 3574,
+"bbox_json": { "x0": 0.12, "y0": 0.45, "x1": 0.88, "y1": 0.52 },
+"embedding"
