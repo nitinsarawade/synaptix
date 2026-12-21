@@ -36,6 +36,7 @@ dependencies = [
     "openai==3.71.0",
     "cohere==7.4.0",
     "litellm==1.113.5",
+    "boto3==1.45.1",
 ]
 
 [project.optional-dependencies]
@@ -90,6 +91,10 @@ show_error_codes = true
 # Third-party packages without type information.
 module = [
     "minio.*",
+    "boto3",
+    "boto3.*",
+    "botocore",
+    "botocore.*",
     "pgvector.*",
     "celery.*",
     "kombu.*",

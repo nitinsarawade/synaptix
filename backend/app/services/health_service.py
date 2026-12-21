@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import asyncio
 from typing import Literal
-from urllib.parse import urlsplit
 
 import redis.asyncio as redis_async
-from minio import Minio
 from sqlalchemy import text
 
 from app.core.config import Settings
@@ -49,20 +47,6 @@ async def _check_redis(settings: Settings) -> DependencyState:
     finally:
         await client.aclose()
     return "up"
-
-
-def _minio_client(settings: Settings) -> Minio:
-    endpoint = urlsplit(settings.s3_endpoint_url)
-    netloc = endpoint.netloc or endpoint.path
-    if not netloc:
-        raise ValueError("S3_ENDPOINT_URL must include a host")
-    return Minio(
-        netloc,
-        access_key=settings.s3_access_key_id,
-        secret_key=settings.s3_secret_access_key,
-        secure=settings.s3_use_ssl or endpoint.scheme == "https",
-        region=settings.s3_region,
-    )
 
 
 async def _check_object_storage(settings: Settings) -> DependencyState:

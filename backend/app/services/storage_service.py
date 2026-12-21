@@ -14,9 +14,13 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+import boto3
 import pymupdf
 import structlog
+from botocore.config import Config
+from botocore.exceptions import ClientError
 from fastapi import HTTPException, status
 from minio import Minio
 
@@ -62,6 +66,108 @@ COMPATIBLE_DECLARED_MIMES: dict[str, set[str]] = {
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _PDF_ACTIVE_ACTION_RE = re.compile(r"/S\s*/(?:JavaScript|Launch)\b|/JS\s*\(")
+
+
+class _S3Body:
+    """File-like response wrapper compatible with the MinIO response methods used here."""
+
+    def __init__(self, body: Any) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        data: bytes = self._body.read()
+        return data
+
+    def close(self) -> None:
+        self._body.close()
+
+    def release_conn(self) -> None:
+        self._body.close()
+
+
+class _BotoS3Client:
+    """MinIO-compatible adapter over boto3 for S3 endpoints that include a path.
+
+    Supabase Storage exposes S3 at ``https://<ref>.storage.supabase.co/storage/v1/s3``.
+    The MinIO client rejects endpoint URLs with a path, so those endpoints use boto3.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self._client: Any = boto3.client(
+            "s3",
+            endpoint_url=settings.s3_endpoint_url,
+            aws_access_key_id=settings.s3_access_key_id,
+            aws_secret_access_key=settings.s3_secret_access_key,
+            region_name=settings.s3_region,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+
+    def bucket_exists(self, bucket: str) -> bool:
+        try:
+            self._client.head_bucket(Bucket=bucket)
+            return True
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in {"404", "NoSuchBucket", "NotFound"} or status_code == 404:
+                return False
+            raise
+
+    def make_bucket(self, bucket: str) -> None:
+        self._client.create_bucket(Bucket=bucket)
+
+    def put_object(
+        self,
+        bucket: str,
+        key: str,
+        data: Any,
+        length: int | None = None,
+        content_type: str | None = None,
+    ) -> None:
+        self._client.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type or "application/octet-stream",
+        )
+
+    def fput_object(
+        self,
+        bucket: str,
+        key: str,
+        file_path: str,
+        content_type: str | None = None,
+    ) -> None:
+        self._client.upload_file(
+            file_path,
+            bucket,
+            key,
+            ExtraArgs={"ContentType": content_type or "application/octet-stream"},
+        )
+
+    def get_object(self, bucket: str, key: str) -> _S3Body:
+        response = self._client.get_object(Bucket=bucket, Key=key)
+        return _S3Body(response["Body"])
+
+    def remove_object(self, bucket: str, key: str) -> None:
+        self._client.delete_object(Bucket=bucket, Key=key)
+
+
+def build_s3_client(settings: Settings) -> Any:
+    """Create a MinIO client, or a boto3 adapter when the S3 endpoint has a path prefix."""
+    endpoint = urlsplit(settings.s3_endpoint_url)
+    netloc = endpoint.netloc or endpoint.path
+    if not netloc:
+        raise ValueError("S3_ENDPOINT_URL must include a host")
+    if endpoint.path.strip("/"):
+        return _BotoS3Client(settings)
+    return Minio(
+        netloc,
+        access_key=settings.s3_access_key_id,
+        secret_key=settings.s3_secret_access_key,
+        secure=settings.s3_use_ssl or endpoint.scheme == "https",
+        region=settings.s3_region,
+    )
 
 
 @dataclass(frozen=True)
@@ -297,15 +403,8 @@ class StorageService:
             raise ValueError("Unsafe storage key.")
         return target
 
-    def _minio(self) -> Minio:
-        host = self._settings.s3_endpoint_url.split("://", 1)[-1].rstrip("/")
-        return Minio(
-            host,
-            access_key=self._settings.s3_access_key_id,
-            secret_key=self._settings.s3_secret_access_key,
-            secure=self._settings.s3_use_ssl,
-            region=self._settings.s3_region,
-        )
+    def _minio(self) -> Any:
+        return build_s3_client(self._settings)
 
     async def ensure_initialized(self) -> StorageHealthStatus:
         """Initialize the configured storage backend and verify read/write access at startup."""
