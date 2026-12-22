@@ -84,7 +84,7 @@ async def get_auth_config(settings: Settings = Depends(get_settings)) -> dict[st
         "auth_mode": "auth0_oidc" if settings.has_auth0 else "local_workspace",
         "auth0_configured": settings.has_auth0,
         "auth0_domain": settings.auth0_domain if settings.has_auth0 else None,
-        "password_auth_enabled": settings.is_local,
+        "password_auth_enabled": settings.local_account_auth_enabled,
         "demo_access_enabled": settings.is_local,
         "environment": settings.app_env,
         "max_upload_bytes": settings.max_upload_bytes,
@@ -196,10 +196,10 @@ async def register_local_account(
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     """Create a local email/password account when local authentication is enabled."""
-    if not settings.is_local:
+    if not settings.local_account_auth_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Local account registration is disabled outside local environments.",
+            detail="Local account registration is disabled.",
         )
     client_ip = request.client.host if request.client else "unknown"
     rate_limiter.check(f"register:{client_ip}", limit=20, window_seconds=60)
@@ -255,10 +255,10 @@ async def login_local_account(
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     """Authenticate an existing local account using email + scrypt password."""
-    if not settings.is_local:
+    if not settings.local_account_auth_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Local password login is disabled outside local environments.",
+            detail="Local password login is disabled.",
         )
     client_ip = request.client.host if request.client else "unknown"
     rate_limiter.check(f"login:{client_ip}:{payload.email}", limit=30, window_seconds=60)

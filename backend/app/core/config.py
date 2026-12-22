@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     auth0_audience: str = ""
     auth0_issuer: str = ""
     local_auth_secret: str = "change-me-local-dev-session-only"
+    allow_local_accounts: bool = False
 
     # -- AI Providers & RAG parameters (OD-01, OD-05, OD-06) ----------------
     openai_api_key: str = ""
@@ -159,6 +160,15 @@ class Settings(BaseSettings):
     def is_local(self) -> bool:
         """Whether the process runs in a developer environment."""
         return self.app_env in {"local", "test"}
+
+    @property
+    def local_account_auth_enabled(self) -> bool:
+        """Whether email/password accounts are available.
+
+        Local environments always allow them. Deployed environments allow them
+        only with an explicit opt-in and only while Auth0 OIDC is not configured.
+        """
+        return self.is_local or (self.allow_local_accounts and not self.has_auth0)
 
     @property
     def has_external_s3_config(self) -> bool:
