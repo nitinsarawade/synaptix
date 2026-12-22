@@ -362,7 +362,7 @@ async def logout(
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
         token = auth_header.split(" ", 1)[1].strip()
-        if not token.startswith("syn_") and settings.is_local:
+        if not token.startswith("syn_") and settings.local_account_auth_enabled:
             try:
                 claims = jwt.decode(
                     token,

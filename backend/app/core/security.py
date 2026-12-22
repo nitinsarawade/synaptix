@@ -54,11 +54,11 @@ class AuthAdapter:
         self._settings = settings
 
     def issue_local_token(self, user: User, ttl_hours: int = 12) -> str:
-        """Issue an HS256 token strictly when local auth is enabled."""
-        if not self._settings.is_local:
+        """Issue an HS256 token strictly when local account auth is enabled."""
+        if not self._settings.local_account_auth_enabled:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Local authentication is disabled outside local/test environments.",
+                detail="Local authentication is disabled.",
             )
         bounded_hours = max(1, min(ttl_hours, 168))
         now = datetime.now(UTC)
@@ -123,7 +123,7 @@ class AuthAdapter:
             except HTTPException:
                 if not self._settings.is_local:
                     raise
-        if self._settings.is_local:
+        if self._settings.local_account_auth_enabled:
             return self._verify_local_jwt(token)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
