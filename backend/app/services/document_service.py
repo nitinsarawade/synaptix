@@ -331,7 +331,6 @@ async def stream_and_ingest_upload(
                         char_end=cand.char_end,
                         bbox_json=cand.bbox_json,
                         embedding=vec,
-                        search_tsv=None,
                         embedding_model=embed_res.model_used[:64],
                         chunking_strategy_version="v1.0",
                         chunk_type=cand.chunk_type,

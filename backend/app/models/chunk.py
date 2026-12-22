@@ -10,7 +10,16 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    FetchedValue,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -54,7 +63,10 @@ class DocumentChunk(Base):
     bbox_json: Mapped[dict[str, Any] | None] = mapped_column(PortableJSON(), nullable=True)
     # OD-01 approved lock: 1536 dimensions for OpenAI text-embedding-3-small.
     embedding: Mapped[list[float]] = mapped_column(PortableEmbedding(1536), nullable=False)
-    search_tsv: Mapped[str | None] = mapped_column(PortableTSVector(), nullable=True)
+    # PostgreSQL fills this generated column from content_text; never insert it.
+    search_tsv: Mapped[str | None] = mapped_column(
+        PortableTSVector(), nullable=True, server_default=FetchedValue()
+    )
     embedding_model: Mapped[str] = mapped_column(
         String(64), nullable=False, default="text-embedding-3-small"
     )
